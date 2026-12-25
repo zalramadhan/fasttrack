@@ -1,3 +1,22 @@
+import {
+  ANALYTIC_EASINGS,
+  buildHandlePresetMap,
+  EASING_FAMILIES,
+  evaluateNamedEasing,
+  formatEasingLabel,
+  normalizeEasingName,
+  shortEasingVariant,
+  type CurveEasing,
+} from "./easings";
+
+export {
+  ANALYTIC_EASINGS,
+  EASING_FAMILIES,
+  formatEasingLabel,
+  normalizeEasingName,
+  shortEasingVariant,
+};
+
 export type AspectRatio = "1:1" | "4:5" | "9:16" | "16:9";
 
 export type UserPlan = "free" | "lifetime";
@@ -51,6 +70,8 @@ export type SavedProject = {
   tracks?: TrackDescriptor[];
   /** Additional video clips placed freely on stacked video tracks (V2, V3, ...). */
   extraVideoClips?: FreeVideoClip[];
+  /** Imported media library assets decoupled from timeline clips. */
+  mediaBin?: MediaAsset[];
   fps?: 30 | 60;
   exportName?: string;
 };
@@ -224,6 +245,14 @@ export type TextLayer = {
   enter: TextAnimation;
   exit: TextAnimation;
   animDuration: number;
+  /** Optional easing curve for the entrance animation. */
+  enterEasing?: KeyframeEasing;
+  /** Optional custom cubic-bezier handles for the entrance animation. */
+  enterBezier?: BezierCurve;
+  /** Optional easing curve for the exit animation. */
+  exitEasing?: KeyframeEasing;
+  /** Optional custom cubic-bezier handles for the exit animation. */
+  exitBezier?: BezierCurve;
   /** Speed multiplier for loop tickers, 1 = normal. */
   loopSpeed: number;
   /** Optional rounded background box behind the text block. */
@@ -257,53 +286,22 @@ export const MAX_KEYFRAMES_PER_TRACK = 60;
 
 export type BezierCurve = [number, number, number, number];
 
-export type KeyframeEasing =
-  | "linear"
-  | "ease-in"
-  | "ease-out"
-  | "ease-in-out"
-  | "cubic"
-  | "sine"
-  | "expo-in"
-  | "expo-out"
-  | "circ-in-out"
-  | "anticipate"
-  | "back-out"
-  | "back-in-out"
-  | "spring"
-  | "bounce"
-  | "custom";
+export type KeyframeEasing = CurveEasing;
 
-export const EASING_BEZIER_PRESETS: Partial<Record<KeyframeEasing, BezierCurve>> = {
-  linear: [0, 0, 1, 1],
-  "ease-in": [0.42, 0, 1, 1],
-  "ease-out": [0, 0, 0.58, 1],
-  "ease-in-out": [0.42, 0, 0.58, 1],
-  cubic: [0.65, 0, 0.35, 1],
-  sine: [0.37, 0, 0.63, 1],
-  "expo-in": [0.7, 0, 0.84, 0],
-  "expo-out": [0.16, 1, 0.3, 1],
-  "circ-in-out": [0.85, 0, 0.15, 1],
-  anticipate: [0.36, -0.45, 0.66, 1],
-  "back-out": [0.34, 1.56, 0.64, 1],
-  "back-in-out": [0.68, -0.55, 0.27, 1.55],
-};
+export const EASING_BEZIER_PRESETS: Partial<Record<KeyframeEasing, BezierCurve>> =
+  buildHandlePresetMap();
 
 export const EASING_OPTIONS: { id: KeyframeEasing; label: string; shortLabel: string; bezier?: BezierCurve }[] = [
   { id: "linear", label: "Linear", shortLabel: "Lin", bezier: [0, 0, 1, 1] },
-  { id: "ease-in", label: "Ease In", shortLabel: "In", bezier: [0.42, 0, 1, 1] },
-  { id: "ease-out", label: "Ease Out", shortLabel: "Out", bezier: [0, 0, 0.58, 1] },
-  { id: "ease-in-out", label: "Ease In-Out", shortLabel: "Both", bezier: [0.42, 0, 0.58, 1] },
-  { id: "cubic", label: "Smooth Cubic", shortLabel: "Smooth", bezier: [0.65, 0, 0.35, 1] },
-  { id: "sine", label: "Sine Wave", shortLabel: "Sine", bezier: [0.37, 0, 0.63, 1] },
-  { id: "expo-in", label: "Expo In", shortLabel: "Exp In", bezier: [0.7, 0, 0.84, 0] },
-  { id: "expo-out", label: "Expo Snap", shortLabel: "Exp Out", bezier: [0.16, 1, 0.3, 1] },
-  { id: "circ-in-out", label: "Circular", shortLabel: "Circ", bezier: [0.85, 0, 0.15, 1] },
-  { id: "anticipate", label: "Anticipate", shortLabel: "Antic", bezier: [0.36, -0.45, 0.66, 1] },
-  { id: "back-out", label: "Overshoot", shortLabel: "Back", bezier: [0.34, 1.56, 0.64, 1] },
-  { id: "back-in-out", label: "Elastic Whip", shortLabel: "Whip", bezier: [0.68, -0.55, 0.27, 1.55] },
-  { id: "spring", label: "Spring", shortLabel: "Spring" },
-  { id: "bounce", label: "Bounce", shortLabel: "Bounce" },
+  ...EASING_FAMILIES.flatMap((row) =>
+    row.items.map((id) => ({
+      id,
+      label: id,
+      shortLabel: shortEasingVariant(id),
+      bezier: EASING_BEZIER_PRESETS[id],
+    })),
+  ),
+  { id: "hold", label: "Hold (Step)", shortLabel: "Hold" },
   { id: "custom", label: "Custom Bézier", shortLabel: "Custom" },
 ];
 
@@ -317,12 +315,17 @@ export function clampBezier(bezier?: BezierCurve | null): BezierCurve {
   ];
 }
 
-export function getBezierForEasing(easing: KeyframeEasing = "ease-in-out", bezier?: BezierCurve): BezierCurve | null {
-  if (easing === "custom") return clampBezier(bezier);
-  if (Array.isArray(bezier) && bezier.length === 4 && easing !== "spring" && easing !== "bounce") {
+export function getBezierForEasing(
+  easing: KeyframeEasing = "easeInOutCubic",
+  bezier?: BezierCurve,
+): BezierCurve | null {
+  const canon = normalizeEasingName(easing);
+  if (canon === "hold" || ANALYTIC_EASINGS.has(canon)) return null;
+  if (canon === "custom") return clampBezier(bezier);
+  if (Array.isArray(bezier) && bezier.length === 4) {
     return clampBezier(bezier);
   }
-  return EASING_BEZIER_PRESETS[easing] ?? null;
+  return EASING_BEZIER_PRESETS[canon] ?? EASING_BEZIER_PRESETS[easing] ?? null;
 }
 
 export type TextKeyframe = {
@@ -436,6 +439,14 @@ export type ImageOverlay = {
   exit?: OverlayAnimation;
   /** In/Out animation duration in seconds (defaults to 0.4). */
   animDuration?: number;
+  /** Optional easing curve for the entrance animation. */
+  enterEasing?: KeyframeEasing;
+  /** Optional custom cubic-bezier handles for the entrance animation. */
+  enterBezier?: BezierCurve;
+  /** Optional easing curve for the exit animation. */
+  exitEasing?: KeyframeEasing;
+  /** Optional custom cubic-bezier handles for the exit animation. */
+  exitBezier?: BezierCurve;
   /** Loop speed multiplier (0.5..3, defaults to 1). */
   loopSpeed?: number;
   /** Per-layer video effects applied to this image or sticker overlay. */
@@ -526,52 +537,31 @@ export function solveCubicBezier(t: number, x1: number, y1: number, x2: number, 
   return sampleY(u);
 }
 
-/** Unified easing curve evaluator shared across transform, blur, adjustment, and effect keyframes. */
+/** Unified easing curve evaluator shared across keyframes and In/Out animations. */
 export function applyEasing(
   t: number,
-  easing: KeyframeEasing = "ease-in-out",
+  easing: KeyframeEasing = "easeInOutCubic",
   bezier?: BezierCurve,
 ): number {
   const safeT = finiteNum(t, 0);
   const c = Math.max(0, Math.min(1, safeT));
   if (c === 0 || c === 1) return c;
 
-  if (easing === "custom" && bezier) {
+  const canon = normalizeEasingName(easing);
+  if (canon === "hold") return 0;
+  if (canon === "linear" && !bezier) return c;
+
+  if (canon === "custom" && bezier) {
     const [x1, y1, x2, y2] = clampBezier(bezier);
     return solveCubicBezier(c, x1, y1, x2, y2);
   }
 
-  if (bezier && easing !== "spring" && easing !== "bounce") {
+  if (bezier && !ANALYTIC_EASINGS.has(canon)) {
     const [x1, y1, x2, y2] = clampBezier(bezier);
     return solveCubicBezier(c, x1, y1, x2, y2);
   }
 
-  const presetBezier = EASING_BEZIER_PRESETS[easing];
-  if (presetBezier) {
-    return solveCubicBezier(c, presetBezier[0], presetBezier[1], presetBezier[2], presetBezier[3]);
-  }
-
-  switch (easing) {
-    case "spring":
-      return 1 - Math.exp(-6.2 * c) * Math.cos(10.5 * c);
-    case "bounce": {
-      const n1 = 7.5625;
-      const d1 = 2.75;
-      if (c < 1 / d1) return n1 * c * c;
-      if (c < 2 / d1) {
-        const u = c - 1.5 / d1;
-        return n1 * u * u + 0.75;
-      }
-      if (c < 2.5 / d1) {
-        const u = c - 2.25 / d1;
-        return n1 * u * u + 0.9375;
-      }
-      const u = c - 2.625 / d1;
-      return n1 * u * u + 0.984375;
-    }
-    default:
-      return c < 0.5 ? 2 * c * c : 1 - Math.pow(-2 * c + 2, 2) / 2;
-  }
+  return evaluateNamedEasing(canon, c);
 }
 
 export type TransformKeyframe = {

@@ -1,16 +1,17 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { formatTime, uid } from "@/lib/format";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { formatTime } from "@/lib/format";
 import { importFromLink, uploadMedia } from "@/lib/media";
 import { getVideoFilmstrip, peekVideoFilmstrip } from "@/lib/timeline-media";
-import { DEFAULT_TRANSITION, MAX_CLIPS, type Clip, type MediaAsset } from "@/lib/types";
+import { MAX_CLIPS, type Clip, type MediaAsset } from "@/lib/types";
 import {
   AlertIcon,
   FilmIcon,
+  ImageIcon,
   LinkIcon,
   PlusIcon,
-  RefreshIcon,
   SparklesIcon,
   SpinnerIcon,
   TrashIcon,
@@ -19,17 +20,17 @@ import {
 } from "./icons";
 import { useI18n } from "@/lib/i18n";
 
+export const MEDIA_LIBRARY_DRAG_TYPE = "application/x-fasttrack-media";
+
 type Props = {
+  mediaBin: MediaAsset[];
   clips: Clip[];
   busy: boolean;
   sampleBusy?: boolean;
   expiredIds?: Set<string>;
-  selectedKey?: string | null;
-  onSelect?: (key: string) => void;
-  onAdd: (asset: MediaAsset) => Promise<void>;
-  onRemove: (key: string) => void;
-  onReorder: (fromIndex: number, toIndex: number) => void;
-  onReplace: (key: string, asset: MediaAsset) => Promise<void>;
+  onImportAsset: (asset: MediaAsset) => Promise<void>;
+  onAddToTimeline: (asset: MediaAsset) => Promise<void>;
+  onDeleteFromLibrary: (assetId: string, removeUsages: boolean) => void;
   onLoadSample: () => Promise<void>;
 };
 
@@ -44,51 +45,59 @@ function resolutionLabel(asset: MediaAsset): string | null {
 }
 
 export default function SourceCard({
+  mediaBin,
   clips,
   busy,
   sampleBusy = false,
   expiredIds,
-  selectedKey = null,
-  onSelect,
-  onAdd,
-  onRemove,
-  onReorder,
-  onReplace,
+  onImportAsset,
+  onAddToTimeline,
+  onDeleteFromLibrary,
   onLoadSample,
 }: Props) {
   const { t, errorText } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
-  const replaceInputRef = useRef<HTMLInputElement>(null);
-  const replaceTargetRef = useRef<string | null>(null);
   const linkInputRef = useRef<HTMLInputElement>(null);
   const [link, setLink] = useState("");
   const [linkOpen, setLinkOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [working, setWorking] = useState<null | "upload" | "link" | "replace">(null);
+  const [working, setWorking] = useState<null | "upload" | "link">(null);
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(
     null,
   );
-  const [replacingKey, setReplacingKey] = useState<string | null>(null);
+  const [addingAssetId, setAddingAssetId] = useState<string | null>(null);
   const [fileDragging, setFileDragging] = useState(false);
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [pendingDelete, setPendingDelete] = useState<MediaAsset | null>(null);
 
-  // Reuse the timeline's cached client-side frame extractor for crisp media thumbnails.
+  // Count how many main timeline clips currently reference each library asset.
+  const usageCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const clip of clips) {
+      map.set(clip.asset.id, (map.get(clip.asset.id) ?? 0) + 1);
+    }
+    return map;
+  }, [clips]);
+
+  // Extract thumbnails for video assets; images render directly.
   useEffect(() => {
     let cancelled = false;
     const seen = new Set<string>();
-    for (const clip of clips) {
-      const id = clip.asset.id;
+    for (const asset of mediaBin) {
+      const id = asset.id;
       if (seen.has(id) || expiredIds?.has(id)) continue;
       seen.add(id);
+      if (asset.kind === "image") {
+        setThumbs((prev) => (prev[id] === asset.url ? prev : { ...prev, [id]: asset.url }));
+        continue;
+      }
       const cached = peekVideoFilmstrip(id);
       if (cached && cached.length > 0) {
         const pick = cached[Math.min(1, cached.length - 1)] ?? cached[0];
         setThumbs((prev) => (prev[id] === pick ? prev : { ...prev, [id]: pick }));
         continue;
       }
-      void getVideoFilmstrip(id, clip.asset.url, clip.asset.duration).then((frames) => {
+      void getVideoFilmstrip(id, asset.url, asset.duration).then((frames) => {
         if (cancelled || !frames.length) return;
         const pick = frames[Math.min(1, frames.length - 1)] ?? frames[0];
         setThumbs((prev) => (prev[id] === pick ? prev : { ...prev, [id]: pick }));
@@ -97,7 +106,7 @@ export default function SourceCard({
     return () => {
       cancelled = true;
     };
-  }, [clips, expiredIds]);
+  }, [mediaBin, expiredIds]);
 
   useEffect(() => {
     if (linkOpen) {
@@ -105,14 +114,12 @@ export default function SourceCard({
     }
   }, [linkOpen]);
 
-  const full = clips.length >= MAX_CLIPS;
-  const remainingSlots = Math.max(0, MAX_CLIPS - clips.length);
-  const disabled = busy || sampleBusy || working !== null || full;
+  const timelineFull = clips.length >= MAX_CLIPS;
+  const disabled = busy || sampleBusy || working !== null;
 
   async function handleFiles(fileList: FileList | File[] | undefined | null) {
     if (!fileList || !fileList.length) return;
-    const files = Array.from(fileList).slice(0, remainingSlots);
-    if (!files.length) return;
+    const files = Array.from(fileList);
     setError(null);
     setWorking("upload");
     setUploadProgress({ done: 0, total: files.length });
@@ -123,7 +130,7 @@ export default function SourceCard({
         try {
           const isImg = files[i].type.startsWith("image/");
           const asset = await uploadMedia(files[i], isImg ? "image" : "video");
-          await onAdd(asset);
+          await onImportAsset(asset);
         } catch (err) {
           errors.push(
             err instanceof Error ? errorText(err.message) : t("common.uploadFailed"),
@@ -139,30 +146,6 @@ export default function SourceCard({
     }
   }
 
-  async function handleReplaceFile(file: File | undefined | null) {
-    const targetKey = replaceTargetRef.current;
-    replaceTargetRef.current = null;
-    if (!file || !targetKey) return;
-    setError(null);
-    setWorking("replace");
-    setReplacingKey(targetKey);
-    try {
-      const isImg = file.type.startsWith("image/");
-      const asset = await uploadMedia(file, isImg ? "image" : "video");
-      await onReplace(targetKey, asset);
-    } catch (err) {
-      setError(err instanceof Error ? errorText(err.message) : t("common.uploadFailed"));
-    } finally {
-      setWorking(null);
-      setReplacingKey(null);
-    }
-  }
-
-  function triggerReplace(key: string) {
-    replaceTargetRef.current = key;
-    replaceInputRef.current?.click();
-  }
-
   async function handleLink() {
     if (!link.trim()) {
       setError(t("common.pasteLinkFirst"));
@@ -172,13 +155,25 @@ export default function SourceCard({
     setWorking("link");
     try {
       const asset = await importFromLink(link.trim());
-      await onAdd(asset);
+      await onImportAsset(asset);
       setLink("");
       setLinkOpen(false);
     } catch (err) {
       setError(err instanceof Error ? errorText(err.message) : t("common.linkFailed"));
     } finally {
       setWorking(null);
+    }
+  }
+
+  async function handleAddClick(asset: MediaAsset) {
+    setError(null);
+    setAddingAssetId(asset.id);
+    try {
+      await onAddToTimeline(asset);
+    } catch (err) {
+      setError(err instanceof Error ? errorText(err.message) : t("common.genericError"));
+    } finally {
+      setAddingAssetId(null);
     }
   }
 
@@ -210,6 +205,8 @@ export default function SourceCard({
     if (!disabled) void handleFiles(event.dataTransfer.files);
   };
 
+  const pendingUsageCount = pendingDelete ? usageCounts.get(pendingDelete.id) ?? 0 : 0;
+
   return (
     <div
       id="source-card"
@@ -220,7 +217,7 @@ export default function SourceCard({
         fileDragging ? "ring-2 ring-accent/70 ring-offset-2 ring-offset-surface" : ""
       }`}
     >
-      {/* Top CapCut-style Import Bar */}
+      {/* Top Import Bar */}
       <div className="relative flex items-center gap-1.5">
         <button
           type="button"
@@ -241,9 +238,7 @@ export default function SourceCard({
                     total: uploadProgress.total,
                   })
                 : t("common.uploading")
-              : full
-                ? t("source.limitReached")
-                : "Import"}
+              : "Import Media"}
           </span>
         </button>
 
@@ -320,8 +315,8 @@ export default function SourceCard({
 
       {error && <p className="alert">{error}</p>}
 
-      {/* Media Content */}
-      {clips.length === 0 ? (
+      {/* Media Library Grid */}
+      {mediaBin.length === 0 ? (
         <div className="space-y-3 pt-1">
           <button
             type="button"
@@ -338,10 +333,10 @@ export default function SourceCard({
             </span>
             <div className="space-y-0.5">
               <span className="block text-[12.5px] font-semibold text-ink">
-                {t("source.drop")}
+                Impor Video atau Gambar
               </span>
               <span className="block text-[10.5px] leading-snug text-muted">
-                {t("source.maxNote")}
+                File masuk ke library dulu — pilih sendiri mana yang ditaruh ke timeline
               </span>
             </div>
           </button>
@@ -361,179 +356,220 @@ export default function SourceCard({
           </button>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           <div className="flex items-center justify-between text-[10.5px] text-muted">
             <span className="font-mono tabular-nums">
-              {clips.length}/{MAX_CLIPS} {t("source.count")}
+              {mediaBin.length} media di library
             </span>
-            <span>{t("source.maxNote")}</span>
+            <span className="font-mono tabular-nums">
+              Timeline {clips.length}/{MAX_CLIPS}
+            </span>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
-            {clips.map((clip, index) => {
-              const isExpired = Boolean(expiredIds?.has(clip.asset.id));
-              const isReplacing = replacingKey === clip.key;
-              const isSelected = selectedKey === clip.key;
-              const isDragged = dragIndex === index;
-              const isDropTarget = dragOverIndex === index && dragIndex !== index;
-              const thumb = thumbs[clip.asset.id];
-              const resLabel = resolutionLabel(clip.asset);
+            {mediaBin.map((asset) => {
+              const isExpired = Boolean(expiredIds?.has(asset.id));
+              const thumb = thumbs[asset.id];
+              const resLabel = resolutionLabel(asset);
+              const usage = usageCounts.get(asset.id) ?? 0;
+              const isAdding = addingAssetId === asset.id;
+              const isImg = asset.kind === "image";
 
               return (
                 <div
-                  key={clip.key}
-                  draggable={clips.length > 1 && working === null}
+                  key={asset.id}
+                  draggable={!isExpired}
                   onDragStart={(event) => {
-                    setDragIndex(index);
-                    event.dataTransfer.effectAllowed = "move";
-                    event.dataTransfer.setData("text/plain", String(index));
+                    event.dataTransfer.effectAllowed = "copy";
+                    event.dataTransfer.setData(MEDIA_LIBRARY_DRAG_TYPE, JSON.stringify(asset));
+                    event.dataTransfer.setData("text/plain", asset.name);
                   }}
-                  onDragOver={(event) => {
-                    if (dragIndex === null) return;
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = "move";
-                    if (dragOverIndex !== index) setDragOverIndex(index);
-                  }}
-                  onDrop={(event) => {
-                    if (dragIndex === null) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    const from = dragIndex;
-                    setDragIndex(null);
-                    setDragOverIndex(null);
-                    if (from !== index) onReorder(from, index);
-                  }}
-                  onDragEnd={() => {
-                    setDragIndex(null);
-                    setDragOverIndex(null);
-                  }}
-                  className={`group flex min-w-0 flex-col gap-1 transition ${
-                    isDragged ? "opacity-45 scale-[0.98]" : ""
-                  }`}
+                  className="group flex min-w-0 flex-col gap-1"
                 >
                   <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => onSelect?.(clip.key)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        onSelect?.(clip.key);
-                      }
-                    }}
-                    className={`focus-ring relative aspect-[4/3] w-full overflow-hidden rounded-lg bg-stage transition cursor-pointer ${
-                      isDropTarget
-                        ? "ring-2 ring-accent ring-offset-2 ring-offset-surface"
-                        : isSelected
-                          ? "ring-2 ring-accent"
-                          : isExpired
-                            ? "ring-2 ring-amber-500/75"
-                            : "ring-1 ring-line/80 hover:ring-line-strong"
+                    className={`relative aspect-[4/3] w-full overflow-hidden rounded-lg bg-stage transition ${
+                      isExpired
+                        ? "ring-2 ring-amber-500/75"
+                        : "ring-1 ring-line/80 hover:ring-accent/70 cursor-grab active:cursor-grabbing"
                     }`}
                   >
                     {thumb && !isExpired ? (
                       <img
                         src={thumb}
-                        alt={clip.asset.name}
+                        alt={asset.name}
                         draggable={false}
+                        referrerPolicy="no-referrer"
                         className="block h-full w-full object-cover"
                       />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-white/[0.06] to-white/[0.01] text-white/35">
-                        <FilmIcon className="h-5 w-5" />
+                        {isImg ? <ImageIcon className="h-5 w-5" /> : <FilmIcon className="h-5 w-5" />}
                       </div>
                     )}
 
-                    {/* Top-left order index */}
-                    <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-black/65 px-1.5 py-0.5 font-mono text-[9.5px] font-bold tabular-nums text-white backdrop-blur-[2px]">
-                      {index + 1}
+                    {/* Top-left quiet type text */}
+                    <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-black/65 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-white/95 backdrop-blur-[2px]">
+                      {isImg ? "IMG" : "VID"}
                     </span>
 
-                    {/* Top-right hover actions */}
-                    <div className="absolute right-1 top-1 flex items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
-                      {isExpired && (
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            triggerReplace(clip.key);
-                          }}
-                          disabled={working !== null}
-                          aria-label={t("source.replace", { name: clip.asset.name })}
-                          title={t("editor.replace")}
-                          className="focus-ring grid h-6 w-6 place-items-center rounded bg-amber-500 text-black transition hover:bg-amber-400 cursor-pointer"
-                        >
-                          {isReplacing ? (
-                            <SpinnerIcon className="h-3 w-3" />
-                          ) : (
-                            <RefreshIcon className="h-3 w-3" />
-                          )}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onRemove(clip.key);
-                        }}
-                        aria-label={t("source.remove", { name: clip.asset.name })}
-                        title={t("studio.delete")}
-                        className="focus-ring grid h-6 w-6 place-items-center rounded bg-black/70 text-white transition hover:bg-red-500 cursor-pointer"
-                      >
-                        <TrashIcon className="h-3 w-3" />
-                      </button>
-                    </div>
+                    {/* Top-right separate Delete from Library action */}
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setPendingDelete(asset);
+                      }}
+                      aria-label={`Hapus ${asset.name} dari library`}
+                      title="Hapus permanen dari library"
+                      className="focus-ring absolute right-1 top-1 grid h-6 w-6 place-items-center rounded bg-black/70 text-white/90 opacity-0 transition hover:bg-red-500 hover:text-white group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                    >
+                      <TrashIcon className="h-3 w-3" />
+                    </button>
 
-                    {/* Expired inline notice */}
+                    {/* Expired notice */}
                     {isExpired && (
-                      <button
-                        type="button"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          triggerReplace(clip.key);
-                        }}
-                        disabled={working !== null}
-                        className="absolute inset-x-1.5 top-1/2 flex -translate-y-1/2 items-center justify-center gap-1 rounded bg-amber-500/90 px-1.5 py-1 text-[9.5px] font-bold text-black cursor-pointer"
-                      >
+                      <div className="pointer-events-none absolute inset-x-1.5 top-1/2 flex -translate-y-1/2 items-center justify-center gap-1 rounded bg-amber-500/90 px-1.5 py-1 text-[9.5px] font-bold text-black">
                         <AlertIcon className="h-3 w-3 shrink-0" />
-                        <span className="truncate">{t("editor.replace")}</span>
-                      </button>
+                        <span className="truncate">Expired</span>
+                      </div>
                     )}
 
-                    {/* Bottom contrast scrim with duration & resolution */}
-                    <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-1.5 pb-1 pt-4">
-                      <span className="block truncate font-mono text-[9.5px] font-medium tabular-nums text-white/95">
-                        {formatTime(clip.asset.duration, true)}
+                    {/* Bottom contrast scrim with duration, resolution, and (+) Add to Timeline */}
+                    <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-1 bg-gradient-to-t from-black/88 via-black/45 to-transparent px-1.5 pb-1 pt-5">
+                      <span className="truncate font-mono text-[9px] font-medium tabular-nums text-white/95">
+                        {formatTime(asset.duration, true)}
                         {resLabel ? ` · ${resLabel}` : ""}
                       </span>
+                      <button
+                        type="button"
+                        disabled={timelineFull || isExpired || isAdding || busy}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void handleAddClick(asset);
+                        }}
+                        title={
+                          timelineFull
+                            ? t("source.limitReached")
+                            : "Tambahkan ke timeline"
+                        }
+                        aria-label={`Tambahkan ${asset.name} ke timeline`}
+                        className="focus-ring grid h-6 w-6 shrink-0 place-items-center rounded-md bg-accent text-accent-ink shadow-sm transition hover:brightness-110 disabled:opacity-40 cursor-pointer"
+                      >
+                        {isAdding ? (
+                          <SpinnerIcon className="h-3 w-3" />
+                        ) : (
+                          <PlusIcon className="h-3.5 w-3.5" />
+                        )}
+                      </button>
                     </div>
                   </div>
 
-                  <p className="truncate px-0.5 text-[11px] font-medium text-ink">
-                    {clip.asset.name}
-                  </p>
+                  <div className="min-w-0 px-0.5">
+                    <p className="truncate text-[11px] font-medium text-ink">{asset.name}</p>
+                    {usage > 0 && (
+                      <p className="font-mono text-[9px] tabular-nums text-muted">
+                        {usage} klip di timeline
+                      </p>
+                    )}
+                  </div>
                 </div>
               );
             })}
 
-            {!full && (
-              <button
-                type="button"
-                onClick={() => inputRef.current?.click()}
-                disabled={disabled}
-                className="focus-ring flex aspect-[4/3] w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line-strong/80 text-muted transition hover:border-accent/60 hover:bg-ink/[0.02] hover:text-ink cursor-pointer disabled:opacity-40"
-              >
-                <PlusIcon className="h-4 w-4" />
-                <span className="text-[10.5px] font-semibold">{t("source.add")}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              disabled={disabled}
+              className="focus-ring flex aspect-[4/3] w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line-strong/80 text-muted transition hover:border-accent/60 hover:bg-ink/[0.02] hover:text-ink cursor-pointer disabled:opacity-40"
+            >
+              <PlusIcon className="h-4 w-4" />
+              <span className="text-[10.5px] font-semibold">Import</span>
+            </button>
           </div>
 
-          {clips.length > 1 && (
-            <p className="text-[10px] text-muted">{t("source.dragHint")}</p>
-          )}
+          <p className="text-[10px] leading-snug text-muted">
+            Klik tombol + atau seret media ke timeline. Menghapus klip di timeline tidak menghapus file di library.
+          </p>
         </div>
       )}
+
+      {/* Confirmation Dialog for Permanent Library Deletion */}
+      {pendingDelete &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[160] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+            onClick={() => setPendingDelete(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="delete-media-title"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[380px] space-y-4 rounded-xl border border-line-strong bg-surface p-5 shadow-2xl"
+            >
+              <div className="space-y-1.5">
+                <h3 id="delete-media-title" className="text-[14px] font-semibold text-ink">
+                  Hapus media dari library?
+                </h3>
+                <p className="text-[12px] leading-relaxed text-muted">
+                  <span className="font-semibold text-ink">{pendingDelete.name}</span> akan dihapus dari daftar Import Media.
+                </p>
+                {pendingUsageCount > 0 && (
+                  <p className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11px] leading-snug text-amber-200">
+                    Media ini sedang dipakai oleh <strong className="font-mono">{pendingUsageCount}</strong> klip di timeline.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => setPendingDelete(null)}
+                  className="focus-ring h-9 rounded-lg border border-line bg-paper px-3 text-[12px] font-medium text-ink transition hover:border-line-strong cursor-pointer whitespace-nowrap"
+                >
+                  Batal
+                </button>
+                {pendingUsageCount > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteFromLibrary(pendingDelete.id, false);
+                        setPendingDelete(null);
+                      }}
+                      className="focus-ring h-9 rounded-lg border border-line bg-surface px-3 text-[12px] font-semibold text-ink transition hover:border-red-500/60 hover:text-red-400 cursor-pointer whitespace-nowrap"
+                    >
+                      Hapus dari Library Saja
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteFromLibrary(pendingDelete.id, true);
+                        setPendingDelete(null);
+                      }}
+                      className="focus-ring h-9 rounded-lg bg-red-600 px-3 text-[12px] font-semibold text-white transition hover:bg-red-500 cursor-pointer whitespace-nowrap"
+                    >
+                      Hapus &amp; Lepas Klip
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeleteFromLibrary(pendingDelete.id, false);
+                      setPendingDelete(null);
+                    }}
+                    className="focus-ring h-9 rounded-lg bg-red-600 px-3 text-[12px] font-semibold text-white transition hover:bg-red-500 cursor-pointer whitespace-nowrap"
+                  >
+                    Hapus Permanen
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       <input
         ref={inputRef}
@@ -546,26 +582,6 @@ export default function SourceCard({
           event.target.value = "";
         }}
       />
-      <input
-        ref={replaceInputRef}
-        type="file"
-        accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/x-matroska,image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
-        hidden
-        onChange={(event) => {
-          void handleReplaceFile(event.target.files?.[0]);
-          event.target.value = "";
-        }}
-      />
     </div>
   );
-}
-
-export function makeClip(asset: MediaAsset, trimEnd: number): Clip {
-  return {
-    key: uid("clip"),
-    asset,
-    trimStart: 0,
-    trimEnd,
-    transition: { ...DEFAULT_TRANSITION },
-  };
 }

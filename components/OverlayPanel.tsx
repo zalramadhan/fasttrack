@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { clamp, formatTime, uid } from "@/lib/format";
 import { BUILTIN_STICKERS, type StickerItem } from "@/lib/stickers";
 import { ensureOverlayImage } from "@/lib/render";
@@ -11,6 +11,7 @@ import {
   OVERLAY_LOOP_ANIMATIONS,
   sampleOverlayKeyframes,
   sortKeyframes,
+  type BezierCurve,
   type ImageOverlay,
   type KeyframeEasing,
   type OverlayAnimation,
@@ -19,10 +20,7 @@ import {
 import {
   ArrowDownIcon,
   ArrowUpIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
   CopyIcon,
-  DiamondIcon,
   EyeIcon,
   EyeOffIcon,
   ImageIcon,
@@ -32,8 +30,8 @@ import {
 import { Divider, EmptyHint, Field, FieldGroup, Panel, SliderField } from "./ui";
 import BlurKeyframeControl from "./BlurKeyframeControl";
 import EasingGraphEditor from "./EasingGraphEditor";
-import MotionPresetPicker from "./MotionPresetPicker";
-import { buildMotionKeyframes } from "@/lib/motion-presets";
+import { EasingControlButton } from "./EasingPicker";
+import PremiereKeyframeLane, { resolveActiveSegment } from "./PremiereKeyframeLane";
 import { PosterizeFpsControl } from "./EffectsLibraryPanel";
 
 type Props = {
@@ -334,6 +332,36 @@ function OverlayControls({
   const [animTab, setAnimTab] = useState<"in" | "loop" | "out">(() =>
     isOverlayLoopEffect(overlay.enter) ? "loop" : "in",
   );
+  const [selectedKfIds, setSelectedKfIds] = useState<string[]>([]);
+  const [activeSegEndId, setActiveSegEndId] = useState<string | null>(null);
+  const activeSeg = useMemo(
+    () => resolveActiveSegment(keyframes, activeSegEndId, clampedTime, 0.08),
+    [keyframes, activeSegEndId, clampedTime],
+  );
+
+  function batchUpdateTimes(updates: Array<{ id: string; time: number }>) {
+    const map = new Map(updates.map((u) => [u.id, u.time]));
+    onChange(overlay.id, {
+      keyframes: sortKeyframes(
+        keyframes.map((k) => (map.has(k.id) ? { ...k, time: map.get(k.id)! } : k)),
+      ),
+    });
+  }
+
+  function batchUpdateEasing(ids: string[], easing: KeyframeEasing, bezier?: BezierCurve) {
+    const idSet = new Set(ids);
+    onChange(overlay.id, {
+      keyframes: sortKeyframes(
+        keyframes.map((k) => (idSet.has(k.id) ? { ...k, easing, bezier } : k)),
+      ),
+    });
+  }
+
+  function batchDelete(ids: string[]) {
+    const idSet = new Set(ids);
+    const next = keyframes.filter((k) => !idSet.has(k.id));
+    onChange(overlay.id, { keyframes: next.length ? next : undefined });
+  }
 
   function upsertKf(
     patch: Partial<
@@ -563,92 +591,76 @@ function OverlayControls({
           ) : (
             ((animTab === "in" && overlay.enter && overlay.enter !== "none" && !isOverlayLoopEffect(overlay.enter)) ||
               (animTab === "out" && overlay.exit && overlay.exit !== "none")) && (
-              <SliderField
-                label="Duration"
-                value={overlay.animDuration ?? 0.4}
-                min={0.15}
-                max={1.2}
-                step={0.05}
-                onChange={(v) => onChange(overlay.id, { animDuration: v })}
-                format={(v) => `${v.toFixed(2)}s`}
-              />
+              <div className="space-y-2.5">
+                <SliderField
+                  label="Duration"
+                  value={overlay.animDuration ?? 0.4}
+                  min={0.15}
+                  max={1.2}
+                  step={0.05}
+                  onChange={(v) => onChange(overlay.id, { animDuration: v })}
+                  format={(v) => `${v.toFixed(2)}s`}
+                />
+                {animTab === "out" ? (
+                  <EasingControlButton
+                    label="Easing Keluar (Out)"
+                    value={overlay.exitEasing ?? "easeInCubic"}
+                    bezier={overlay.exitBezier}
+                    onChange={(exitEasing, exitBezier) =>
+                      onChange(overlay.id, { exitEasing, exitBezier })
+                    }
+                  />
+                ) : (
+                  <EasingControlButton
+                    label="Easing Masuk (In)"
+                    value={overlay.enterEasing ?? "easeOutCubic"}
+                    bezier={overlay.enterBezier}
+                    onChange={(enterEasing, enterBezier) =>
+                      onChange(overlay.id, { enterEasing, enterBezier })
+                    }
+                  />
+                )}
+              </div>
             )
           )}
         </div>
       </FieldGroup>
 
       <FieldGroup label="Keyframes">
-        <div className="flex items-center justify-between gap-1.5 border-t border-line pt-2">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              disabled={!prevKf || !onSeek}
-              onClick={() => prevKf && onSeek?.(prevKf.time)}
-              className="focus-ring grid h-6 w-6 place-items-center rounded-md border border-line bg-surface disabled:opacity-30 cursor-pointer"
-            >
-              <ChevronLeftIcon className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              onClick={toggleKf}
-              className={`focus-ring inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] font-semibold cursor-pointer ${
-                activeKf
-                  ? "border-accent bg-accent text-accent-ink"
-                  : "border-line bg-surface text-ink hover:border-accent"
-              }`}
-            >
-              <DiamondIcon filled={Boolean(activeKf)} className="h-2.5 w-2.5" />
-              {activeKf ? "Remove" : "Add"}
-            </button>
-            <button
-              type="button"
-              disabled={!nextKf || !onSeek}
-              onClick={() => nextKf && onSeek?.(nextKf.time)}
-              className="focus-ring grid h-6 w-6 place-items-center rounded-md border border-line bg-surface disabled:opacity-30 cursor-pointer"
-            >
-              <ChevronRightIcon className="h-3 w-3" />
-            </button>
-          </div>
-          {keyframes.length > 0 && (
-            <div className="flex flex-wrap justify-end gap-1">
-              {keyframes.map((kf) => (
-                <span
-                  key={kf.id}
-                  className="inline-flex items-center gap-0.5 rounded border border-line bg-surface px-1 py-0.5 font-mono text-[9px] tabular-nums"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSeek?.(kf.time)}
-                    className="cursor-pointer hover:text-accent"
-                  >
-                    {formatTime(kf.time, true)}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = keyframes.filter((k) => k.id !== kf.id);
-                      onChange(overlay.id, { keyframes: next.length ? next : undefined });
-                    }}
-                    className="opacity-60 hover:opacity-100 cursor-pointer"
-                  >
-                    <XIcon className="h-2 w-2" />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
+        <div className="border-t border-line pt-2">
+          <PremiereKeyframeLane
+            label="Overlay Keyframes"
+            rangeStart={overlay.start}
+            rangeEnd={Math.max(overlay.start + 0.1, overlay.end)}
+            currentTime={clampedTime}
+            keyframes={keyframes.map((kf) => ({
+              id: kf.id,
+              time: kf.time,
+              easing: kf.easing,
+              bezier: kf.bezier,
+              label: `${Math.round(kf.scale * 100)}%`,
+            }))}
+            selectedIds={selectedKfIds}
+            onSelectIds={setSelectedKfIds}
+            activeSegmentEndId={activeSegEndId}
+            onSelectSegmentEndId={setActiveSegEndId}
+            onUpdateTimes={batchUpdateTimes}
+            onUpdateEasing={batchUpdateEasing}
+            onDeleteIds={batchDelete}
+            onSeek={onSeek}
+            onToggleKeyframe={toggleKf}
+            isAtKeyframe={Boolean(activeKf)}
+          />
         </div>
-        {activeKf && (
+        {activeSeg.target && (
           <div className="mt-2.5 border-t border-line pt-2.5">
             <EasingGraphEditor
-              easing={activeKf.easing ?? "ease-in-out"}
-              bezier={activeKf.bezier}
-              segmentLabel={
-                prevKf
-                  ? `${formatTime(prevKf.time, true)} → ${formatTime(activeKf.time, true)}`
-                  : formatTime(activeKf.time, true)
+              easing={activeSeg.target.easing ?? "ease-in-out"}
+              bezier={activeSeg.target.bezier}
+              segmentLabel={activeSeg.label}
+              onChange={(easing, bezier) =>
+                batchUpdateEasing([activeSeg.target!.id], easing, bezier)
               }
-              onChange={(easing, bezier) => upsertKf({ easing, bezier })}
               onApplyAll={(easing, bezier) =>
                 onChange(overlay.id, {
                   keyframes: sortKeyframes(
@@ -659,30 +671,6 @@ function OverlayControls({
             />
           </div>
         )}
-        <div className="mt-2.5 border-t border-line pt-2.5">
-          <MotionPresetPicker
-            hasKeyframes={keyframes.length > 0}
-            onApply={(preset, span) => {
-              const generated = buildMotionKeyframes(
-                preset,
-                {
-                  x: overlay.x,
-                  y: overlay.y,
-                  scale: overlay.scale,
-                  rotation: overlay.rotation,
-                  opacity: overlay.opacity,
-                },
-                overlay.start,
-                Math.max(overlay.start + 0.15, overlay.end),
-                span,
-                () => uid("kf"),
-              );
-              onChange(overlay.id, { keyframes: generated });
-              onSeek?.(generated[0]?.time ?? overlay.start);
-            }}
-            onClear={() => onChange(overlay.id, { keyframes: undefined })}
-          />
-        </div>
       </FieldGroup>
     </div>
   );

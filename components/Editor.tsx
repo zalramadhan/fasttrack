@@ -229,6 +229,18 @@ export default function Editor({
   const saved = initialProject ?? null;
 
   const [clips, setClips] = useState<Clip[]>(() => saved?.clips ?? []);
+  const [mediaBin, setMediaBin] = useState<MediaAsset[]>(() => {
+    const initial = Array.isArray(saved?.mediaBin) ? saved!.mediaBin : [];
+    const seen = new Set(initial.map((a) => a.id));
+    const merged = [...initial];
+    for (const c of saved?.clips ?? []) {
+      if (c?.asset && !seen.has(c.asset.id)) {
+        seen.add(c.asset.id);
+        merged.push(c.asset);
+      }
+    }
+    return merged;
+  });
   const [music, setMusic] = useState<MediaAsset | null>(() => saved?.music ?? null);
   const [videoFrame, setVideoFrame] = useState<VideoFrame>(
     () => saved?.videoFrame ?? DEFAULT_VIDEO_FRAME,
@@ -2445,9 +2457,11 @@ export default function Editor({
       sfxVolume,
       sfxMuted,
       previewQuality,
+      mediaBin,
     }),
     [
       clips,
+      mediaBin,
       music,
       videoFrame,
       ratio,
@@ -2502,6 +2516,7 @@ export default function Editor({
       musicOffset: project.musicOffset,
       musicFadeIn: project.musicFadeIn,
       musicFadeOut: project.musicFadeOut,
+      mediaBin: project.mediaBin,
     });
 
     if (!autoSaveInitializedRef.current) {
@@ -2509,7 +2524,7 @@ export default function Editor({
       lastSavedJsonRef.current = json;
       return;
     }
-    if (!project.clips.length || json === lastSavedJsonRef.current) return;
+    if ((!project.clips.length && !(project.mediaBin?.length ?? 0)) || json === lastSavedJsonRef.current) return;
 
     const timer = window.setTimeout(() => {
       lastSavedJsonRef.current = json;
@@ -2536,13 +2551,8 @@ export default function Editor({
     return () => window.clearTimeout(timer);
   }, [buildProjectPayload, onSaveProject]);
 
-  const handleAddSource = useCallback(
+  const handleImportAsset = useCallback(
     async (asset: MediaAsset) => {
-      const currentClips = clipsRef.current;
-      if (currentClips.length >= MAX_CLIPS) {
-        setError(t("editor.projectMax", { count: MAX_CLIPS }));
-        return;
-      }
       setSourceBusy(true);
       setError(null);
       try {
@@ -2568,6 +2578,62 @@ export default function Editor({
           width,
           height,
         };
+        checkedMediaIdsRef.current.add(full.id);
+        setMediaBin((prev) =>
+          prev.some((a) => a.id === full.id)
+            ? prev.map((a) => (a.id === full.id ? full : a))
+            : [...prev, full],
+        );
+        showShortcutToast(`Masuk ke Import Media: ${full.name}`);
+      } catch (err) {
+        setError(err instanceof Error ? errorText(err.message) : t("common.videoUnreadable"));
+      } finally {
+        setSourceBusy(false);
+      }
+    },
+    [errorText, showShortcutToast, t],
+  );
+
+  const handleAddSource = useCallback(
+    async (asset: MediaAsset) => {
+      const currentClips = clipsRef.current;
+      if (currentClips.length >= MAX_CLIPS) {
+        setError(t("editor.projectMax", { count: MAX_CLIPS }));
+        return;
+      }
+      setSourceBusy(true);
+      setError(null);
+      try {
+        let duration = Number.isFinite(asset.duration) && asset.duration > 0 ? asset.duration : 0;
+        let width: number | undefined = asset.width;
+        let height: number | undefined = asset.height;
+        if (!duration || !width || !height) {
+          if (asset.kind === "image") {
+            const meta = await probeImage(asset.url);
+            duration = DEFAULT_IMAGE_CLIP_DURATION;
+            width = meta.width;
+            height = meta.height;
+          } else {
+            const meta = await probeVideo(asset.url);
+            duration = Number.isFinite(meta.duration) ? meta.duration : 0;
+            width = meta.width;
+            height = meta.height;
+          }
+        }
+        if (!duration) throw new Error(t("editor.durationUnreadable"));
+
+        const full: MediaAsset = {
+          ...asset,
+          duration,
+          width,
+          height,
+        };
+        setMediaBin((prev) =>
+          prev.some((a) => a.id === full.id)
+            ? prev.map((a) => (a.id === full.id ? full : a))
+            : [...prev, full],
+        );
+
         const latestClips = clipsRef.current;
         if (latestClips.length >= MAX_CLIPS) {
           setError(t("editor.projectMax", { count: MAX_CLIPS }));
@@ -2587,8 +2653,8 @@ export default function Editor({
           trimStart: 0,
           trimEnd: Math.max(0.5, Math.min(duration, 15, room)),
           transition: { ...DEFAULT_TRANSITION },
-          volume: 1,
-          muted: false,
+          volume: full.kind === "image" ? 0 : 1,
+          muted: full.kind === "image",
         };
         const nextClips = [...latestClips, clip];
         clipsRef.current = nextClips;
@@ -2615,6 +2681,59 @@ export default function Editor({
     [errorText, t, updateSelection],
   );
 
+  const handleDeleteFromLibrary = useCallback(
+    (assetId: string, removeUsages: boolean) => {
+      setMediaBin((prev) => prev.filter((a) => a.id !== assetId));
+      if (removeUsages) {
+        setActiveClips((prev) => prev.filter((clip) => clip.asset.id !== assetId));
+        setSelectedClipKeys([]);
+        setExportState(initialState);
+        requestAnimationFrame(() => previewRef.current?.seek(timeRef.current));
+      }
+      showShortcutToast(
+        removeUsages ? "Media & klip timeline dihapus" : "Media dihapus dari library",
+      );
+    },
+    [setActiveClips, showShortcutToast],
+  );
+
+  const handleDropMediaAsset = useCallback(
+    (asset: MediaAsset, target: "video" | "overlay", dropTime: number) => {
+      if (target === "overlay" && asset.kind === "image") {
+        const start = Math.max(0, Math.round(dropTime * 100) / 100);
+        const dur = DEFAULT_IMAGE_CLIP_DURATION;
+        const ov: ImageOverlay = {
+          id: uid("ov"),
+          kind: "image",
+          name: asset.name,
+          src: asset.url,
+          aspect:
+            asset.width && asset.height && asset.height > 0
+              ? asset.width / asset.height
+              : undefined,
+          start,
+          end: Math.max(start + 0.5, start + dur),
+          x: 0.5,
+          y: 0.5,
+          scale: 0.45,
+          rotation: 0,
+          opacity: 1,
+          enter: "none",
+          exit: "none",
+          animDuration: 0.4,
+          loopSpeed: 1,
+          trackId: PRIMARY_OVERLAY_TRACK_ID,
+        };
+        setOverlays((prev) => [...prev, ov]);
+        updateSelection({ kind: "overlay", id: ov.id });
+        showShortcutToast(`Gambar ditaruh di Track Overlay: ${asset.name}`);
+        return;
+      }
+      void handleAddSource(asset);
+    },
+    [handleAddSource, showShortcutToast, updateSelection],
+  );
+
   const handleQuickUploadFiles = useCallback(
     async (files: FileList | null) => {
       if (!files || !files.length) return;
@@ -2624,15 +2743,17 @@ export default function Editor({
         for (const file of Array.from(files)) {
           const isImg = file.type.startsWith("image/");
           const asset = await uploadMedia(file, isImg ? "image" : "video");
-          await handleAddSource(asset);
+          await handleImportAsset(asset);
         }
+        setActiveTool("media");
+        setMobileSheet("media");
       } catch (err) {
         setError(err instanceof Error ? errorText(err.message) : t("common.uploadFailed"));
       } finally {
         setSourceBusy(false);
       }
     },
-    [errorText, handleAddSource, t],
+    [errorText, handleImportAsset, t],
   );
 
   const handleLoadSample = useCallback(async () => {
@@ -2667,6 +2788,11 @@ export default function Editor({
       const secondLayer = { ...makeLayer(4.6, 9.2, "fasttrack"), y: 0.56, fontSize: 72 };
       clipsRef.current = nextClips;
       setClips(nextClips);
+      setMediaBin((prev) => {
+        const seen = new Set(prev.map((a) => a.id));
+        const extra = nextClips.map((c) => c.asset).filter((a) => !seen.has(a.id));
+        return extra.length ? [...prev, ...extra] : prev;
+      });
       setRatio("9:16");
       setLayers([firstLayer, secondLayer]);
       updateSelection({ kind: "clip", key: nextClips[0].key });
@@ -3337,6 +3463,7 @@ export default function Editor({
     setPlaying(false);
     clipsRef.current = [];
     setClips([]);
+    setMediaBin([]);
     setMusic(null);
     setVideoFrame(DEFAULT_VIDEO_FRAME);
     setRatio("9:16");
@@ -3546,16 +3673,14 @@ export default function Editor({
     if (tab === "media") {
       return (
         <SourceCard
+          mediaBin={mediaBin}
           clips={clips}
           busy={sourceBusy}
           sampleBusy={sampleBusy}
           expiredIds={expiredIds}
-          selectedKey={selection?.kind === "clip" ? selection.key : null}
-          onSelect={(key) => updateSelection({ kind: "clip", key })}
-          onAdd={handleAddSource}
-          onRemove={removeClip}
-          onReorder={reorderClips}
-          onReplace={handleReplaceClip}
+          onImportAsset={handleImportAsset}
+          onAddToTimeline={handleAddSource}
+          onDeleteFromLibrary={handleDeleteFromLibrary}
           onLoadSample={handleLoadSample}
         />
       );
@@ -4378,6 +4503,7 @@ export default function Editor({
           onExtraVideoTiming={activeSequenceId === "main" ? handleExtraVideoTiming : undefined}
           onLayerTrackChange={activeSequenceId === "main" ? handleLayerTrackChange : undefined}
           onOverlayTrackChange={activeSequenceId === "main" ? handleOverlayTrackChange : undefined}
+          onDropMediaAsset={activeSequenceId === "main" ? handleDropMediaAsset : undefined}
         />
       </div>
 

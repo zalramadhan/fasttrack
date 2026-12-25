@@ -3,6 +3,7 @@ import {
   PRIMARY_OVERLAY_TRACK_ID,
   PRIMARY_TEXT_TRACK_ID,
   PRIMARY_VIDEO_TRACK_ID,
+  applyEasing,
   freeVideoClipLength,
   isOverlayLoopEffect,
   normalizeTracks,
@@ -14,9 +15,11 @@ import {
   sampleOverlayKeyframes,
   sampleTextKeyframes,
   type AdjustmentLayer,
+  type BezierCurve,
   type ColorGrade,
   type FreeVideoClip,
   type ImageOverlay,
+  type KeyframeEasing,
   type LayerEffect,
   type OverlayAnimation,
   type PosterizeFps,
@@ -644,28 +647,32 @@ function applyOverlayOneShot(
   width: number,
   height: number,
   isExit: boolean,
+  easing?: KeyframeEasing,
+  bezier?: BezierCurve,
 ): OverlayAnimTransform {
   const p = Math.max(0, Math.min(1, progress));
-  const e = easeOutCubic(p);
+  const e = easing ? applyEasing(p, easing, bezier) : easeOutCubic(p);
+  const alphaE = Math.max(0, Math.min(1, e));
   const inv = 1 - e;
   const dist = Math.min(width, height) * 0.18;
   const dir = isExit ? -1 : 1;
 
   switch (effect) {
     case "fade":
-      return { opacity: e, scale: 1, dx: 0, dy: 0, rotation: 0 };
+      return { opacity: alphaE, scale: 1, dx: 0, dy: 0, rotation: 0 };
     case "pop": {
-      const s = isExit ? 0.35 + 0.65 * e : 0.25 + 0.75 * easeOutBack(p);
+      const curve = easing ? e : isExit ? e : easeOutBack(p);
+      const s = isExit && !easing ? 0.35 + 0.65 * curve : 0.25 + 0.75 * curve;
       return { opacity: Math.min(1, p * 2.2), scale: Math.max(0.05, s), dx: 0, dy: 0, rotation: 0 };
     }
     case "bounce-in": {
-      const b = isExit ? e : easeOutBounce(p);
-      return { opacity: Math.min(1, p * 2.5), scale: 0.4 + 0.6 * b, dx: 0, dy: -(1 - b) * dist * 0.7, rotation: 0 };
+      const b = easing ? e : isExit ? e : easeOutBounce(p);
+      return { opacity: Math.min(1, p * 2.5), scale: Math.max(0.05, 0.4 + 0.6 * b), dx: 0, dy: -(1 - b) * dist * 0.7, rotation: 0 };
     }
     case "zoom-in":
-      return { opacity: Math.min(1, p * 1.8), scale: 0.4 + 0.6 * e, dx: 0, dy: 0, rotation: 0 };
+      return { opacity: Math.min(1, p * 1.8), scale: Math.max(0.05, 0.4 + 0.6 * e), dx: 0, dy: 0, rotation: 0 };
     case "zoom-out":
-      return { opacity: Math.min(1, p * 1.8), scale: 1.7 - 0.7 * e, dx: 0, dy: 0, rotation: 0 };
+      return { opacity: Math.min(1, p * 1.8), scale: Math.max(0.05, 1.7 - 0.7 * e), dx: 0, dy: 0, rotation: 0 };
     case "slide-up":
       return { opacity: Math.min(1, p * 1.9), scale: 1, dx: 0, dy: inv * dist * dir, rotation: 0 };
     case "slide-down":
@@ -677,13 +684,13 @@ function applyOverlayOneShot(
     case "spin-in":
       return {
         opacity: Math.min(1, p * 2),
-        scale: 0.25 + 0.75 * e,
+        scale: Math.max(0.05, 0.25 + 0.75 * e),
         dx: 0,
         dy: 0,
         rotation: -inv * 180 * dir,
       };
     case "drop-in": {
-      const b = isExit ? e : easeOutBounce(p);
+      const b = easing ? e : isExit ? e : easeOutBounce(p);
       return { opacity: Math.min(1, p * 2.4), scale: 1, dx: 0, dy: -(1 - b) * dist * 1.25 * dir, rotation: 0 };
     }
     default:
@@ -745,7 +752,15 @@ function overlayAnimationTransform(
         break;
     }
   } else if (enter !== "none" && elapsed < animDur) {
-    const tr = applyOverlayOneShot(enter, elapsed / animDur, width, height, false);
+    const tr = applyOverlayOneShot(
+      enter,
+      elapsed / animDur,
+      width,
+      height,
+      false,
+      overlay.enterEasing,
+      overlay.enterBezier,
+    );
     out.opacity *= tr.opacity;
     out.scale *= tr.scale;
     out.dx += tr.dx;
@@ -754,7 +769,15 @@ function overlayAnimationTransform(
   }
 
   if (exit !== "none" && !isOverlayLoopEffect(exit) && remaining < animDur) {
-    const tr = applyOverlayOneShot(exit, remaining / animDur, width, height, true);
+    const tr = applyOverlayOneShot(
+      exit,
+      remaining / animDur,
+      width,
+      height,
+      true,
+      overlay.exitEasing,
+      overlay.exitBezier,
+    );
     out.opacity *= tr.opacity;
     out.scale *= tr.scale;
     out.dx += tr.dx;
@@ -1196,8 +1219,12 @@ export function layerAnimation(
 
   // Continuous loops run for the whole layer life; exits fade them out cleanly.
   if (LOOP_EFFECTS.has(rawEnter)) {
+    const exitAlpha =
+      rawExit === "none"
+        ? 1
+        : Math.max(0, Math.min(1, applyEasing(exitRaw, layer.exitEasing ?? "easeInCubic", layer.exitBezier)));
     return {
-      alpha: rawExit === "none" ? 1 : easeOutCubic(exitRaw),
+      alpha: exitAlpha,
       scale: 1,
       offsetY: 0,
       effect: rawEnter,
@@ -1208,12 +1235,15 @@ export function layerAnimation(
 
   // Creative entrance animations.
   if (TYPE_EFFECTS.has(rawEnter) && enterRaw < 1 && enterRaw <= exitRaw) {
+    const easedEnter = layer.enterEasing
+      ? applyEasing(enterRaw, layer.enterEasing, layer.enterBezier)
+      : enterRaw;
     return {
       alpha: 1,
       scale: 1,
       offsetY: 0,
       effect: rawEnter,
-      enter: enterRaw,
+      enter: easedEnter,
       elapsed: Math.max(0, time - layer.start),
     };
   }
@@ -1225,28 +1255,37 @@ export function layerAnimation(
     exitRaw < 1 &&
     exitRaw < enterRaw
   ) {
+    const easedExit = layer.exitEasing
+      ? applyEasing(exitRaw, layer.exitEasing, layer.exitBezier)
+      : exitRaw;
     return {
       alpha: 1,
       scale: 1,
       offsetY: 0,
       effect: rawExit,
-      enter: exitRaw,
+      enter: easedExit,
       elapsed: exitRaw * duration,
     };
   }
 
   if (progress >= 1) return { alpha: 1, scale: 1, offsetY: 0 };
 
-  const active = enterRaw <= exitRaw ? rawEnter : rawExit;
-  const eased = easeOutCubic(progress);
+  const isEnterActive = enterRaw <= exitRaw;
+  const active = isEnterActive ? rawEnter : rawExit;
+  const activeEasing = isEnterActive ? layer.enterEasing : layer.exitEasing;
+  const activeBezier = isEnterActive ? layer.enterBezier : layer.exitBezier;
+  const eased = activeEasing
+    ? applyEasing(progress, activeEasing, activeBezier)
+    : easeOutCubic(progress);
+  const alpha = Math.max(0, Math.min(1, eased));
 
   if (active === "pop") {
-    return { alpha: eased, scale: 0.86 + 0.14 * eased, offsetY: 0 };
+    return { alpha, scale: Math.max(0.05, 0.86 + 0.14 * eased), offsetY: 0 };
   }
   if (active === "slide") {
-    return { alpha: eased, scale: 1, offsetY: (1 - eased) * height * 0.06 };
+    return { alpha, scale: 1, offsetY: (1 - eased) * height * 0.06 };
   }
-  return { alpha: eased, scale: 1, offsetY: 0 };
+  return { alpha, scale: 1, offsetY: 0 };
 }
 
 export function textScale(width: number, height: number) {

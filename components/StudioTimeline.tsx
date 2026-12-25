@@ -25,6 +25,7 @@ import {
   type TrackDescriptor,
 } from "@/lib/types";
 import { TRANSITIONS } from "@/lib/transitions";
+import { MEDIA_LIBRARY_DRAG_TYPE } from "./SourceCard";
 import {
   getAudioWaveform,
   getVideoFilmstrip,
@@ -264,6 +265,7 @@ type Props = {
   ) => void;
   onLayerTrackChange?: (layerId: string, trackId: string) => void;
   onOverlayTrackChange?: (overlayId: string, trackId: string) => void;
+  onDropMediaAsset?: (asset: MediaAsset, target: "video" | "overlay", dropTime: number) => void;
 };
 
 const QUICK_TRANSITIONS: { id: string; label: string }[] = [
@@ -361,6 +363,7 @@ export default function StudioTimeline({
   onExtraVideoTiming,
   onLayerTrackChange,
   onOverlayTrackChange,
+  onDropMediaAsset,
 }: Props) {
   const { t, lang } = useI18n();
   const isId = lang === "id";
@@ -382,6 +385,7 @@ export default function StudioTimeline({
     dragId: string;
     overId: string | null;
   } | null>(null);
+  const [mediaDropTarget, setMediaDropTarget] = useState<null | "video" | "overlay">(null);
   const [filmstrips, setFilmstrips] = useState<Record<string, string[]>>({});
   const [waveform, setWaveform] = useState<number[]>([]);
   const [sfxWaveforms, setSfxWaveforms] = useState<Record<string, number[]>>({});
@@ -1534,7 +1538,54 @@ export default function StudioTimeline({
         </div>
 
         {/* Scrollable Track Area */}
-        <div ref={scrollRef} className="relative min-w-0 flex-1 overflow-x-auto overflow-y-hidden">
+        <div
+          ref={scrollRef}
+          onDragOver={(event) => {
+            if (!onDropMediaAsset || !event.dataTransfer.types.includes(MEDIA_LIBRARY_DRAG_TYPE)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+            const el = (event.target as HTMLElement | null)?.closest("[data-track-kind]");
+            const next: "video" | "overlay" =
+              el?.getAttribute("data-track-kind") === "overlay" ? "overlay" : "video";
+            if (mediaDropTarget !== next) setMediaDropTarget(next);
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setMediaDropTarget(null);
+            }
+          }}
+          onDrop={(event) => {
+            if (!onDropMediaAsset || !event.dataTransfer.types.includes(MEDIA_LIBRARY_DRAG_TYPE)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const raw = event.dataTransfer.getData(MEDIA_LIBRARY_DRAG_TYPE);
+            const target: "video" | "overlay" = mediaDropTarget ?? "video";
+            setMediaDropTarget(null);
+            if (!raw) return;
+            try {
+              const asset = JSON.parse(raw) as MediaAsset;
+              if (!asset?.id || !asset?.url) return;
+              const dropTime = clientXToTime(event.clientX);
+              onDropMediaAsset(
+                asset,
+                target === "overlay" && asset.kind === "image" ? "overlay" : "video",
+                dropTime,
+              );
+            } catch {
+              // ignore malformed payload
+            }
+          }}
+          className={`relative min-w-0 flex-1 overflow-x-auto overflow-y-hidden transition ${
+            mediaDropTarget ? "ring-2 ring-inset ring-accent/70 bg-accent/[0.04]" : ""
+          }`}
+        >
+          {mediaDropTarget && (
+            <div className="pointer-events-none sticky left-2 top-2 z-30 inline-flex rounded-md border border-accent/60 bg-surface/95 px-2.5 py-1 text-[10.5px] font-semibold text-accent shadow-md">
+              {mediaDropTarget === "overlay"
+                ? "Lepaskan untuk tambah ke Track Gambar / Overlay"
+                : "Lepaskan untuk tambah ke Timeline Utama"}
+            </div>
+          )}
           <div
             ref={trackAreaRef}
             style={{ width: contentWidth }}

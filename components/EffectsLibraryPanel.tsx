@@ -39,8 +39,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { ColorField, Panel, SliderField } from "./ui";
-import { EasingSelectCompact } from "./EasingPicker";
 import EasingGraphEditor from "./EasingGraphEditor";
+import PremiereKeyframeLane, { resolveActiveSegment } from "./PremiereKeyframeLane";
 
 export type EffectTargetKind = "clip" | "extraVideo" | "overlay" | "text" | "adjustment";
 
@@ -147,6 +147,8 @@ export default function EffectsLibraryPanel({
 }: Props) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<"all" | LayerEffectCategory>("all");
+  const [selectedByFx, setSelectedByFx] = useState<Record<string, string[]>>({});
+  const [activeSegByFx, setActiveSegByFx] = useState<Record<string, string | null>>({});
 
   const safeTargetTime =
     Math.round(clamp(targetTime, targetMinTime, Math.max(targetMinTime + 0.1, targetMaxTime)) * 100) / 100;
@@ -592,97 +594,84 @@ export default function EffectsLibraryPanel({
                       />
                     )}
 
-                    {sortedKfs.length > 0 && (
-                      <div className="space-y-1.5 border-t border-line/70 pt-2">
-                        <div className="flex items-center justify-between gap-1.5">
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={!prevKf || !onSeekTargetTime}
-                              onClick={() => prevKf && onSeekTargetTime?.(prevKf.time)}
-                              aria-label="Keyframe sebelumnya"
-                              className="focus-ring grid h-6 w-6 place-items-center rounded border border-line bg-surface text-muted hover:text-ink disabled:opacity-30 cursor-pointer"
-                            >
-                              <ChevronLeft className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!nextKf || !onSeekTargetTime}
-                              onClick={() => nextKf && onSeekTargetTime?.(nextKf.time)}
-                              aria-label="Keyframe berikutnya"
-                              className="focus-ring grid h-6 w-6 place-items-center rounded border border-line bg-surface text-muted hover:text-ink disabled:opacity-30 cursor-pointer"
-                            >
-                              <ChevronRight className="h-3 w-3" />
-                            </button>
-                          </div>
-                          {activeKf && (
-                            <div className="min-w-0 flex-1">
-                              <EasingSelectCompact
-                                value={activeKf.easing ?? "ease-in-out"}
-                                bezier={activeKf.bezier}
+                    {sortedKfs.length > 0 && (() => {
+                      const fxSel = selectedByFx[fx.id] ?? [];
+                      const fxSegId = activeSegByFx[fx.id] ?? null;
+                      const fxSeg = resolveActiveSegment(sortedKfs, fxSegId, safeTargetTime, KF_TOL);
+                      return (
+                        <div className="space-y-2 border-t border-line/70 pt-2">
+                          <PremiereKeyframeLane
+                            compact
+                            label={`Keyframe ${fx.type}`}
+                            rangeStart={targetMinTime}
+                            rangeEnd={Math.max(targetMinTime + 0.1, targetMaxTime)}
+                            currentTime={safeTargetTime}
+                            keyframes={sortedKfs.map((kf) => ({
+                              id: kf.id,
+                              time: kf.time,
+                              easing: kf.easing,
+                              bezier: kf.bezier,
+                              label: `${Math.round(kf.intensity)}%`,
+                            }))}
+                            selectedIds={fxSel}
+                            onSelectIds={(ids) =>
+                              setSelectedByFx((prev) => ({ ...prev, [fx.id]: ids }))
+                            }
+                            activeSegmentEndId={fxSegId}
+                            onSelectSegmentEndId={(id) =>
+                              setActiveSegByFx((prev) => ({ ...prev, [fx.id]: id }))
+                            }
+                            onUpdateTimes={(updates) => {
+                              const map = new Map(updates.map((u) => [u.id, u.time]));
+                              updateEffect(fx.id, {
+                                keyframes: sortEffectKeyframes(
+                                  sortedKfs.map((k) =>
+                                    map.has(k.id) ? { ...k, time: map.get(k.id)! } : k,
+                                  ),
+                                ),
+                              });
+                            }}
+                            onUpdateEasing={(ids, easing, bezier) => {
+                              const idSet = new Set(ids);
+                              updateEffect(fx.id, {
+                                keyframes: sortEffectKeyframes(
+                                  sortedKfs.map((k) =>
+                                    idSet.has(k.id) ? { ...k, easing, bezier } : k,
+                                  ),
+                                ),
+                              });
+                            }}
+                            onDeleteIds={(ids) => {
+                              const idSet = new Set(ids);
+                              const next = sortedKfs.filter((k) => !idSet.has(k.id));
+                              updateEffect(fx.id, { keyframes: next.length ? next : undefined });
+                            }}
+                            onSeek={onSeekTargetTime}
+                            onToggleKeyframe={() => toggleEffectKeyframe(fx)}
+                            isAtKeyframe={Boolean(activeKf)}
+                          />
+                          {fxSeg.target && (
+                            <div className="border-t border-line/70 pt-2">
+                              <EasingGraphEditor
+                                compact
+                                label="Easing Efek"
+                                easing={fxSeg.target.easing ?? "ease-in-out"}
+                                bezier={fxSeg.target.bezier}
+                                segmentLabel={fxSeg.label}
                                 onChange={(easing, bezier) =>
-                                  updateEffectKeyframeEasing(fx, activeKf.id, easing, bezier)
+                                  updateEffectKeyframeEasing(fx, fxSeg.target!.id, easing, bezier)
+                                }
+                                onApplyAll={(easing, bezier) =>
+                                  updateEffect(fx.id, {
+                                    keyframes: sortedKfs.map((k) => ({ ...k, easing, bezier })),
+                                  })
                                 }
                               />
                             </div>
                           )}
                         </div>
-                        {activeKf && (
-                          <div className="border-t border-line/70 pt-2">
-                            <EasingGraphEditor
-                              compact
-                              label="Easing Efek"
-                              easing={activeKf.easing ?? "ease-in-out"}
-                              bezier={activeKf.bezier}
-                              segmentLabel={
-                                prevKf
-                                  ? `${formatTime(prevKf.time, true)} → ${formatTime(activeKf.time, true)}`
-                                  : formatTime(activeKf.time, true)
-                              }
-                              onChange={(easing, bezier) =>
-                                updateEffectKeyframeEasing(fx, activeKf.id, easing, bezier)
-                              }
-                              onApplyAll={(easing, bezier) =>
-                                updateEffect(fx.id, {
-                                  keyframes: sortedKfs.map((k) => ({ ...k, easing, bezier })),
-                                })
-                              }
-                            />
-                          </div>
-                        )}
-                        <div className="flex flex-wrap gap-1">
-                          {sortedKfs.map((kf) => {
-                            const isAt = Math.abs(kf.time - safeTargetTime) <= KF_TOL;
-                            return (
-                              <div
-                                key={kf.id}
-                                className={`inline-flex items-center rounded border font-mono text-[9.5px] tabular-nums transition ${
-                                  isAt
-                                    ? "border-accent bg-accent/15 text-accent"
-                                    : "border-line bg-surface text-muted hover:text-ink"
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => onSeekTargetTime?.(kf.time)}
-                                  className="px-1.5 py-0.5 cursor-pointer"
-                                >
-                                  {formatTime(kf.time, true)} · {Math.round(kf.intensity)}%
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => removeEffectKeyframe(fx, kf.id)}
-                                  aria-label="Hapus keyframe efek"
-                                  className="border-l border-line/60 px-1 py-0.5 hover:text-red-500 cursor-pointer"
-                                >
-                                  ×
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 );
               })}

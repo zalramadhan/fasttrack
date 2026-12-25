@@ -1,22 +1,17 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   MAX_KEYFRAMES_PER_TRACK,
   sampleClipTransform,
   sortTransformKeyframes,
+  type BezierCurve,
   type KeyframeEasing,
   type TransformKeyframe,
 } from "@/lib/types";
-import { clamp, formatTime, uid } from "@/lib/format";
+import { clamp, uid } from "@/lib/format";
 import EasingGraphEditor from "./EasingGraphEditor";
-import MotionPresetPicker from "./MotionPresetPicker";
-import {
-  buildMotionKeyframes,
-  type MotionPreset,
-  type MotionPresetSpan,
-} from "@/lib/motion-presets";
-import { ChevronLeft, ChevronRight, Diamond, Trash2 } from "lucide-react";
+import PremiereKeyframeLane, { resolveActiveSegment } from "./PremiereKeyframeLane";
 
 const MATCH_TOLERANCE = 0.08;
 
@@ -37,6 +32,9 @@ export default function TransformKeyframeControl({
   onChangeBaseZoom?: (zoom: number) => void;
   onSeekLocal?: (localSec: number) => void;
 }) {
+  const [selectedKfIds, setSelectedKfIds] = useState<string[]>([]);
+  const [activeSegEndId, setActiveSegEndId] = useState<string | null>(null);
+
   const safeDur = Math.max(0.1, duration);
   const clampedTime = Math.round(clamp(localTime, 0, safeDur) * 100) / 100;
   const sorted = useMemo(() => sortTransformKeyframes(keyframes), [keyframes]);
@@ -48,13 +46,9 @@ export default function TransformKeyframeControl({
     () => sorted.find((kf) => Math.abs(kf.time - clampedTime) <= MATCH_TOLERANCE) ?? null,
     [sorted, clampedTime],
   );
-  const prevKf = useMemo(
-    () => [...sorted].reverse().find((kf) => kf.time < clampedTime - MATCH_TOLERANCE) ?? null,
-    [sorted, clampedTime],
-  );
-  const nextKf = useMemo(
-    () => sorted.find((kf) => kf.time > clampedTime + MATCH_TOLERANCE) ?? null,
-    [sorted, clampedTime],
+  const activeSeg = useMemo(
+    () => resolveActiveSegment(sorted, activeSegEndId, clampedTime),
+    [sorted, activeSegEndId, clampedTime],
   );
 
   function upsertAtCurrent(patch: Partial<TransformKeyframe>) {
@@ -101,17 +95,27 @@ export default function TransformKeyframeControl({
     }
   }
 
-  function applyPreset(preset: MotionPreset, span: MotionPresetSpan) {
-    const generated = buildMotionKeyframes(
-      preset,
-      base,
-      0,
-      safeDur,
-      span,
-      () => uid("tkf"),
+  function batchUpdateTimes(updates: Array<{ id: string; time: number }>) {
+    const map = new Map(updates.map((u) => [u.id, u.time]));
+    onChange(
+      sortTransformKeyframes(
+        sorted.map((kf) => (map.has(kf.id) ? { ...kf, time: map.get(kf.id)! } : kf)),
+      ),
     );
-    onChange(sortTransformKeyframes(generated));
-    onSeekLocal?.(generated[0]?.time ?? 0);
+  }
+
+  function batchUpdateEasing(ids: string[], easing: KeyframeEasing, bezier?: BezierCurve) {
+    const idSet = new Set(ids);
+    onChange(
+      sortTransformKeyframes(
+        sorted.map((kf) => (idSet.has(kf.id) ? { ...kf, easing, bezier } : kf)),
+      ),
+    );
+  }
+
+  function batchDelete(ids: string[]) {
+    const idSet = new Set(ids);
+    onChange(sorted.filter((kf) => !idSet.has(kf.id)));
   }
 
   const pctX = Math.round((current.x - 0.5) * 200);
@@ -122,42 +126,30 @@ export default function TransformKeyframeControl({
 
   return (
     <div className="space-y-3">
-      {/* Header + Keyframe toggle */}
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold text-ink">Transform Keyframes</span>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            disabled={!prevKf}
-            onClick={() => prevKf && onSeekLocal?.(prevKf.time)}
-            aria-label="Previous keyframe"
-            className="focus-ring grid h-6 w-6 place-items-center rounded-md border border-line bg-surface text-muted transition hover:text-ink disabled:opacity-30 cursor-pointer"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={toggleKeyframe}
-            className={`focus-ring inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
-              activeKf
-                ? "border-accent bg-accent text-accent-ink"
-                : "border-line bg-surface text-muted hover:border-line-strong hover:text-ink"
-            }`}
-          >
-            <Diamond className="h-2.5 w-2.5 fill-current" />
-            {activeKf ? "Keyed" : "Key"}
-          </button>
-          <button
-            type="button"
-            disabled={!nextKf}
-            onClick={() => nextKf && onSeekLocal?.(nextKf.time)}
-            aria-label="Next keyframe"
-            className="focus-ring grid h-6 w-6 place-items-center rounded-md border border-line bg-surface text-muted transition hover:text-ink disabled:opacity-30 cursor-pointer"
-          >
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
+      {/* Premiere Pro-style Keyframe Lane */}
+      <PremiereKeyframeLane
+        label="Transform Keyframes"
+        rangeStart={0}
+        rangeEnd={safeDur}
+        currentTime={clampedTime}
+        keyframes={sorted.map((kf) => ({
+          id: kf.id,
+          time: kf.time,
+          easing: kf.easing,
+          bezier: kf.bezier,
+          label: `${Math.round(kf.scale * 100)}%`,
+        }))}
+        selectedIds={selectedKfIds}
+        onSelectIds={setSelectedKfIds}
+        activeSegmentEndId={activeSegEndId}
+        onSelectSegmentEndId={setActiveSegEndId}
+        onUpdateTimes={batchUpdateTimes}
+        onUpdateEasing={batchUpdateEasing}
+        onDeleteIds={batchDelete}
+        onSeek={onSeekLocal}
+        onToggleKeyframe={toggleKeyframe}
+        isAtKeyframe={Boolean(activeKf)}
+      />
 
       {/* Position X / Y */}
       <div className="grid grid-cols-2 gap-2.5">
@@ -239,19 +231,15 @@ export default function TransformKeyframeControl({
         />
       </div>
 
-      {/* Interactive Easing Graph Editor below keyframe inspector */}
-      {activeKf && (
+      {/* Interactive Easing Graph Editor for active A → B segment */}
+      {activeSeg.target && (
         <div className="border-t border-line pt-2.5">
           <EasingGraphEditor
-            easing={activeKf.easing ?? "ease-in-out"}
-            bezier={activeKf.bezier}
-            segmentLabel={
-              prevKf
-                ? `${formatTime(prevKf.time, true)} → ${formatTime(activeKf.time, true)}`
-                : formatTime(activeKf.time, true)
-            }
+            easing={activeSeg.target.easing ?? "ease-in-out"}
+            bezier={activeSeg.target.bezier}
+            segmentLabel={activeSeg.label}
             onChange={(easing: KeyframeEasing, bezier) =>
-              upsertAtCurrent({ easing, bezier })
+              batchUpdateEasing([activeSeg.target!.id], easing, bezier)
             }
             onApplyAll={(easing, bezier) =>
               onChange(
@@ -263,50 +251,6 @@ export default function TransformKeyframeControl({
           />
         </div>
       )}
-
-      {/* Keyframe timestamp chips */}
-      {sorted.length > 0 && (
-        <div className="flex flex-wrap gap-1 border-t border-line pt-2">
-          {sorted.map((kf) => {
-            const isAt = Math.abs(kf.time - clampedTime) <= MATCH_TOLERANCE;
-            return (
-              <div
-                key={kf.id}
-                className={`inline-flex items-center rounded-md border text-[9.5px] font-mono tabular-nums transition ${
-                  isAt
-                    ? "border-accent bg-accent/15 text-accent"
-                    : "border-line bg-paper text-muted hover:text-ink"
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => onSeekLocal?.(kf.time)}
-                  className="px-1.5 py-0.5 cursor-pointer"
-                >
-                  {formatTime(kf.time, true)} · {Math.round(kf.scale * 100)}%
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onChange(sorted.filter((item) => item.id !== kf.id))}
-                  aria-label="Remove keyframe"
-                  className="border-l border-line/60 px-1 py-0.5 text-muted hover:text-red-500 cursor-pointer"
-                >
-                  <Trash2 className="h-2.5 w-2.5" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Full Cinematic Motion Presets */}
-      <div className="border-t border-line pt-2.5">
-        <MotionPresetPicker
-          hasKeyframes={sorted.length > 0}
-          onApply={applyPreset}
-          onClear={() => onChange([])}
-        />
-      </div>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { clamp, formatTime, uid } from "@/lib/format";
 import {
   COLOR_FILTER_PRESETS,
@@ -25,10 +25,8 @@ import {
   TrashIcon,
 } from "./icons";
 import { ColorField, Panel, SliderField } from "./ui";
-import { EasingSelectCompact } from "./EasingPicker";
 import EasingGraphEditor from "./EasingGraphEditor";
-import MotionPresetPicker from "./MotionPresetPicker";
-import { buildAdjustmentMotionKeyframes } from "@/lib/motion-presets";
+import PremiereKeyframeLane, { resolveActiveSegment } from "./PremiereKeyframeLane";
 import { PosterizeFpsControl } from "./EffectsLibraryPanel";
 
 type Props = {
@@ -53,6 +51,8 @@ export default function AdjustmentPanel({
   onSeek,
 }: Props) {
   const [tab, setTab] = useState<AdjTab>("effects");
+  const [selectedKfIds, setSelectedKfIds] = useState<string[]>([]);
+  const [activeSegEndId, setActiveSegEndId] = useState<string | null>(null);
   const sortedKfs = sortAdjustmentKeyframes(layer.keyframes);
   const resolved = sampleAdjustmentKeyframes(layer, time);
   const activeKf =
@@ -150,6 +150,36 @@ export default function AdjustmentPanel({
       keyframes: sortedKfs.map((k) => (k.id === kfId ? { ...k, easing, bezier } : k)),
     });
   }
+
+  function batchUpdateAdjTimes(updates: Array<{ id: string; time: number }>) {
+    const map = new Map(updates.map((u) => [u.id, u.time]));
+    onChange(layer.id, {
+      keyframes: sortAdjustmentKeyframes(
+        sortedKfs.map((k) => (map.has(k.id) ? { ...k, time: map.get(k.id)! } : k)),
+      ),
+    });
+  }
+
+  function batchUpdateAdjEasing(ids: string[], easing: KeyframeEasing, bezier?: BezierCurve) {
+    const idSet = new Set(ids);
+    onChange(layer.id, {
+      keyframes: sortAdjustmentKeyframes(
+        sortedKfs.map((k) => (idSet.has(k.id) ? { ...k, easing, bezier } : k)),
+      ),
+    });
+  }
+
+  function batchDeleteAdj(ids: string[]) {
+    const idSet = new Set(ids);
+    onChange(layer.id, {
+      keyframes: sortedKfs.filter((k) => !idSet.has(k.id)),
+    });
+  }
+
+  const activeSeg = useMemo(
+    () => resolveActiveSegment(sortedKfs, activeSegEndId, time),
+    [sortedKfs, activeSegEndId, time],
+  );
 
   function deleteKeyframe(kfId: string) {
     onChange(layer.id, {
@@ -547,102 +577,39 @@ export default function AdjustmentPanel({
 
         {tab === "keys" && (
           <div className="space-y-3">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => stepKeyframe(-1)}
-                disabled={!sortedKfs.length}
-                className="focus-ring grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line bg-paper text-ink transition hover:border-accent disabled:opacity-35 cursor-pointer"
-                aria-label="Previous keyframe"
-              >
-                <ChevronLeftIcon className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={toggleKeyframeAtPlayhead}
-                className={`focus-ring inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
-                  activeKf
-                    ? "border-violet-500/60 bg-violet-500/15 text-violet-300"
-                    : "border-accent/50 bg-accent/10 text-accent hover:bg-accent/20"
-                }`}
-              >
-                <DiamondIcon className="h-3 w-3" filled={Boolean(activeKf)} />
-                {activeKf ? "Remove Keyframe" : isInside ? "Add Keyframe" : "Clamp & Add Key"}
-              </button>
-              <button
-                type="button"
-                onClick={() => stepKeyframe(1)}
-                disabled={!sortedKfs.length}
-                className="focus-ring grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line bg-paper text-ink transition hover:border-accent disabled:opacity-35 cursor-pointer"
-                aria-label="Next keyframe"
-              >
-                <ChevronRightIcon className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            <PremiereKeyframeLane
+              label="Adjustment Keyframes"
+              rangeStart={layer.start}
+              rangeEnd={Math.max(layer.start + 0.1, layer.end)}
+              currentTime={clamp(time, layer.start, layer.end)}
+              keyframes={sortedKfs.map((kf) => ({
+                id: kf.id,
+                time: kf.time,
+                easing: kf.easing,
+                bezier: kf.bezier,
+                label: `${Math.round(kf.scale * 100)}%`,
+              }))}
+              selectedIds={selectedKfIds}
+              onSelectIds={setSelectedKfIds}
+              activeSegmentEndId={activeSegEndId}
+              onSelectSegmentEndId={setActiveSegEndId}
+              onUpdateTimes={batchUpdateAdjTimes}
+              onUpdateEasing={batchUpdateAdjEasing}
+              onDeleteIds={batchDeleteAdj}
+              onSeek={onSeek}
+              onToggleKeyframe={toggleKeyframeAtPlayhead}
+              isAtKeyframe={Boolean(activeKf)}
+            />
 
-            {sortedKfs.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-line bg-paper/40 px-3 py-4 text-center text-[11px] text-muted">
-                No keyframes yet. Move the playhead and add keyframes to animate zoom, blur, opacity, vignette, or grain over time.
-              </p>
-            ) : (
-              <div className="space-y-1.5">
-                {sortedKfs.map((kf: AdjustmentKeyframe, idx: number) => {
-                  const isCurrent = activeKf?.id === kf.id;
-                  return (
-                    <div
-                      key={kf.id}
-                      className={`rounded-lg border px-2.5 py-2 transition ${
-                        isCurrent
-                          ? "border-violet-500/60 bg-violet-500/10"
-                          : "border-line bg-paper/50"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onSeek?.(kf.time)}
-                          className="focus-ring flex items-center gap-1.5 text-left font-mono text-[11px] font-semibold tabular-nums text-ink hover:text-accent cursor-pointer"
-                        >
-                          <DiamondIcon className="h-3 w-3 text-violet-400" filled />
-                          <span>#{idx + 1}</span>
-                          <span className="text-muted">·</span>
-                          <span>{formatTime(kf.time, true)}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => deleteKeyframe(kf.id)}
-                          aria-label="Delete keyframe"
-                          className="focus-ring rounded p-1 text-muted transition hover:text-red-400 cursor-pointer"
-                        >
-                          <TrashIcon className="h-3 w-3" />
-                        </button>
-                      </div>
-                      <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-muted">
-                        <span className="truncate tabular-nums">
-                          {Math.round(kf.scale * 100)}% · {Math.round(kf.opacity * 100)}% · {Math.round(kf.blur)}px
-                          {(kf.radialBlurAmount ?? 0) > 0 ? ` · RB ${Math.round(kf.radialBlurAmount ?? 0)}%` : ""}
-                        </span>
-                        <div className="w-[116px] shrink-0">
-                          <EasingSelectCompact
-                            value={kf.easing ?? "ease-in-out"}
-                            bezier={kf.bezier}
-                            onChange={(easing, bezier) => updateKeyframeEasing(kf.id, easing, bezier)}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {activeKf && (
+            {activeSeg.target && (
               <div className="border-t border-line pt-2.5">
                 <EasingGraphEditor
-                  easing={activeKf.easing ?? "ease-in-out"}
-                  bezier={activeKf.bezier}
-                  segmentLabel={formatTime(activeKf.time, true)}
-                  onChange={(easing, bezier) => updateKeyframeEasing(activeKf.id, easing, bezier)}
+                  easing={activeSeg.target.easing ?? "ease-in-out"}
+                  bezier={activeSeg.target.bezier}
+                  segmentLabel={activeSeg.label}
+                  onChange={(easing, bezier) =>
+                    updateKeyframeEasing(activeSeg.target!.id, easing, bezier)
+                  }
                   onApplyAll={(easing, bezier) =>
                     onChange(layer.id, {
                       keyframes: sortedKfs.map((k) => ({ ...k, easing, bezier })),
@@ -651,23 +618,6 @@ export default function AdjustmentPanel({
                 />
               </div>
             )}
-
-            <div className="border-t border-line pt-2.5">
-              <MotionPresetPicker
-                hasKeyframes={sortedKfs.length > 0}
-                onApply={(preset, span) => {
-                  const generated = buildAdjustmentMotionKeyframes(
-                    preset,
-                    layer,
-                    span,
-                    () => uid("akf"),
-                  );
-                  onChange(layer.id, { keyframes: generated });
-                  onSeek?.(generated[0]?.time ?? layer.start);
-                }}
-                onClear={() => onChange(layer.id, { keyframes: [] })}
-              />
-            </div>
           </div>
         )}
 

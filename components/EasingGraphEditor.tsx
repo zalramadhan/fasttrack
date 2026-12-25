@@ -3,15 +3,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import {
+  ANALYTIC_EASINGS,
   applyEasing,
   clampBezier,
   EASING_BEZIER_PRESETS,
-  EASING_OPTIONS,
+  formatEasingLabel,
   getBezierForEasing,
+  normalizeEasingName,
   type BezierCurve,
   type KeyframeEasing,
 } from "@/lib/types";
-import { EasingCurveGlyph } from "./EasingPicker";
+import { EasingsNetGrid } from "./EasingPicker";
 import { Maximize2, Play, RotateCcw, X } from "lucide-react";
 
 type GraphProps = {
@@ -65,9 +67,18 @@ function CurveCanvas({
     return [0.42, 0, 0.58, 1];
   }, [easing, bezier]);
 
-  const isAnalytic = easing === "spring" || easing === "bounce";
+  const canonEasing = normalizeEasingName(easing);
+  const isAnalytic = ANALYTIC_EASINGS.has(canonEasing);
+  const isHold = canonEasing === "hold";
 
   const curvePath = useMemo(() => {
+    if (isHold) {
+      const x0 = toX(0).toFixed(2);
+      const y0 = toY(0).toFixed(2);
+      const x1 = toX(1).toFixed(2);
+      const y1 = toY(1).toFixed(2);
+      return `M${x0} ${y0} L${x1} ${y0} L${x1} ${y1}`;
+    }
     const steps = 64;
     const pts: string[] = [];
     for (let i = 0; i <= steps; i++) {
@@ -78,7 +89,7 @@ function CurveCanvas({
       pts.push(`${i === 0 ? "M" : "L"}${x} ${y}`);
     }
     return pts.join(" ");
-  }, [easing, bezier, toX, toY]);
+  }, [easing, bezier, isHold, toX, toY]);
 
   const handlePointer = useCallback(
     (which: "p1" | "p2", clientX: number, clientY: number) => {
@@ -219,7 +230,7 @@ function CurveCanvas({
         />
 
         {/* Tangent handle lines */}
-        {!isAnalytic && (
+        {!isAnalytic && !isHold && (
           <>
             <line x1={p0x} y1={p0y} x2={p1x} y2={p1y} stroke="var(--accent, #22d3ee)" strokeOpacity="0.65" strokeWidth="1.5" />
             <line x1={p3x} y1={p3y} x2={p2x} y2={p2y} stroke="#f59e0b" strokeOpacity="0.65" strokeWidth="1.5" />
@@ -252,7 +263,7 @@ function CurveCanvas({
         />
 
         {/* Draggable control handles P1 & P2 */}
-        <g className={isAnalytic ? "opacity-55" : ""}>
+        <g className={isAnalytic || isHold ? "opacity-40" : ""}>
           <circle
             cx={p1x}
             cy={p1y}
@@ -303,9 +314,11 @@ function CurveCanvas({
         </div>
       )}
 
-      {isAnalytic && (
+      {(isAnalytic || isHold) && (
         <div className="pointer-events-none absolute left-2 top-1.5 font-mono text-[9px] text-muted">
-          Seret handle untuk ubah ke Custom Bézier
+          {isHold
+            ? "Hold: nilai terkunci hingga keyframe berikutnya"
+            : "Seret handle untuk ubah ke Custom Bézier"}
         </div>
       )}
     </div>
@@ -341,14 +354,15 @@ export default function EasingGraphEditor({
   const [previewT, setPreviewT] = useState(0);
   const [playingPreview, setPlayingPreview] = useState(false);
 
+  const canonEasing = normalizeEasingName(easing);
+  const isAnalytic = ANALYTIC_EASINGS.has(canonEasing);
+  const isHold = canonEasing === "hold";
+
   const activeBezier = useMemo<BezierCurve>(() => {
     return getBezierForEasing(easing, bezier) ?? [0.42, 0, 0.58, 1];
   }, [easing, bezier]);
 
-  const activeLabel = useMemo(
-    () => EASING_OPTIONS.find((o) => o.id === easing)?.label ?? easing,
-    [easing],
-  );
+  const activeLabel = useMemo(() => formatEasingLabel(easing), [easing]);
 
   // Animate preview dot when expanded or when user clicks Replay.
   useEffect(() => {
@@ -390,8 +404,6 @@ export default function EasingGraphEditor({
     setPlayingPreview(true);
   }
 
-  const presetItems = EASING_OPTIONS.filter((o) => o.id !== "custom");
-
   return (
     <div className="space-y-2">
       {/* Header row */}
@@ -407,7 +419,7 @@ export default function EasingGraphEditor({
           </div>
           <div className="font-mono text-[9.5px] tabular-nums text-muted">
             {activeLabel}
-            {easing !== "spring" && easing !== "bounce"
+            {!isAnalytic && !isHold
               ? ` · (${activeBezier[0].toFixed(2)}, ${activeBezier[1].toFixed(2)}, ${activeBezier[2].toFixed(2)}, ${activeBezier[3].toFixed(2)})`
               : ""}
           </div>
@@ -439,28 +451,14 @@ export default function EasingGraphEditor({
       {/* Live motion preview dot */}
       <MotionPreviewBar easing={easing} bezier={bezier} previewT={previewT} />
 
-      {/* Preset easing grid */}
-      <div className={`grid gap-1 ${compact ? "grid-cols-4" : "grid-cols-5"}`}>
-        {presetItems.map((opt) => {
-          const active = easing === opt.id;
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => handlePreset(opt.id)}
-              title={opt.label}
-              className={`focus-ring flex flex-col items-center justify-center gap-0.5 rounded-md border px-1 py-1 text-[9px] font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
-                active
-                  ? "border-accent bg-accent/15 text-accent"
-                  : "border-line bg-surface text-muted hover:border-line-strong hover:text-ink"
-              }`}
-            >
-              <EasingCurveGlyph easing={opt.id} bezier={opt.bezier} className="h-3 w-5" />
-              <span className="truncate leading-none">{opt.shortLabel}</span>
-            </button>
-          );
-        })}
-      </div>
+      {/* 30-curve easings.net 3-column grid (In / Out / InOut) */}
+      <EasingsNetGrid
+        compact={compact}
+        value={easing}
+        bezier={bezier}
+        maxHeightClass={compact ? "max-h-[168px]" : "max-h-[212px]"}
+        onSelect={handlePreset}
+      />
 
       {/* Expanded Wide Graph Editor Modal */}
       {expanded &&
@@ -471,7 +469,7 @@ export default function EasingGraphEditor({
             onClick={() => setExpanded(false)}
           >
             <div
-              className="w-full max-w-[680px] space-y-4 rounded-xl border border-line-strong bg-surface p-5 shadow-2xl"
+              className="w-full max-w-[780px] space-y-4 rounded-xl border border-line-strong bg-surface p-5 shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between gap-3 border-b border-line pb-3">
@@ -495,7 +493,7 @@ export default function EasingGraphEditor({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handlePreset("ease-in-out")}
+                    onClick={() => handlePreset("easeInOutCubic")}
                     className="focus-ring inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-paper px-2.5 text-[11px] font-medium text-muted transition hover:text-ink cursor-pointer whitespace-nowrap"
                   >
                     <RotateCcw className="h-3 w-3" />
@@ -512,7 +510,7 @@ export default function EasingGraphEditor({
                 </div>
               </div>
 
-              <div className="grid gap-4 md:grid-cols-[1fr_210px]">
+              <div className="grid gap-4 md:grid-cols-[1fr_290px]">
                 <div className="space-y-3">
                   <CurveCanvas
                     easing={easing}
@@ -551,32 +549,19 @@ export default function EasingGraphEditor({
                   </div>
                 </div>
 
-                {/* Right preset library */}
+                {/* Right easings.net 3-column catalog */}
                 <div className="flex flex-col justify-between gap-3">
                   <div className="space-y-1.5">
-                    <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted">
-                      Preset Easing
+                    <span className="text-[10.5px] font-semibold text-muted">
+                      Katalog Easing (30 kurva)
                     </span>
-                    <div className="grid max-h-[280px] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
-                      {presetItems.map((opt) => {
-                        const active = easing === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => handlePreset(opt.id)}
-                            className={`focus-ring flex flex-col items-center gap-1 rounded-lg border px-2 py-2 text-[10px] font-semibold transition cursor-pointer ${
-                              active
-                                ? "border-accent bg-accent/15 text-accent"
-                                : "border-line bg-paper text-muted hover:border-line-strong hover:text-ink"
-                            }`}
-                          >
-                            <EasingCurveGlyph easing={opt.id} bezier={opt.bezier} className="h-4 w-7" />
-                            <span className="truncate">{opt.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <EasingsNetGrid
+                      value={easing}
+                      bezier={bezier}
+                      showNames
+                      maxHeightClass="max-h-[310px]"
+                      onSelect={handlePreset}
+                    />
                   </div>
 
                   {onApplyAll && (
@@ -585,7 +570,7 @@ export default function EasingGraphEditor({
                       onClick={() => {
                         onApplyAll(
                           easing,
-                          easing !== "spring" && easing !== "bounce"
+                          !isAnalytic && !isHold
                             ? clampBezier(activeBezier)
                             : undefined,
                         );

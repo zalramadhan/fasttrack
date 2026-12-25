@@ -1,19 +1,16 @@
 "use client";
 
-import { clamp, formatTime, uid } from "@/lib/format";
+import { useMemo, useState } from "react";
+import { clamp, uid } from "@/lib/format";
 import {
   sampleBlurAt,
   sortBlurKeyframes,
+  type BezierCurve,
   type BlurKeyframe,
   type KeyframeEasing,
 } from "@/lib/types";
-import {
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  DiamondIcon,
-  XIcon,
-} from "./icons";
 import EasingGraphEditor from "./EasingGraphEditor";
+import PremiereKeyframeLane, { resolveActiveSegment } from "./PremiereKeyframeLane";
 
 type Props = {
   label?: string;
@@ -40,13 +37,18 @@ export default function BlurKeyframeControl({
   onChangeKeyframes,
   onSeek,
 }: Props) {
-  const safeMax = Math.max(minTime, maxTime);
+  const [selectedKfIds, setSelectedKfIds] = useState<string[]>([]);
+  const [activeSegEndId, setActiveSegEndId] = useState<string | null>(null);
+
+  const safeMax = Math.max(minTime + 0.1, maxTime);
   const clampedTime = Math.round(clamp(time, minTime, safeMax) * 100) / 100;
-  const sorted = sortBlurKeyframes(blurKeyframes);
+  const sorted = useMemo(() => sortBlurKeyframes(blurKeyframes), [blurKeyframes]);
   const currentBlur = Math.round(sampleBlurAt(baseBlur, sorted, clampedTime));
   const activeKf = sorted.find((k) => Math.abs(k.time - clampedTime) <= MATCH_TOL) ?? null;
-  const prevKf = [...sorted].reverse().find((k) => k.time < clampedTime - MATCH_TOL) ?? null;
-  const nextKf = sorted.find((k) => k.time > clampedTime + MATCH_TOL) ?? null;
+  const activeSeg = useMemo(
+    () => resolveActiveSegment(sorted, activeSegEndId, clampedTime),
+    [sorted, activeSegEndId, clampedTime],
+  );
 
   function handleSliderChange(nextBlur: number) {
     if (sorted.length > 0) {
@@ -91,51 +93,56 @@ export default function BlurKeyframeControl({
     );
   }
 
+  function batchUpdateTimes(updates: Array<{ id: string; time: number }>) {
+    const map = new Map(updates.map((u) => [u.id, u.time]));
+    onChangeKeyframes(
+      sortBlurKeyframes(
+        sorted.map((k) => (map.has(k.id) ? { ...k, time: map.get(k.id)! } : k)),
+      ),
+    );
+  }
+
+  function batchUpdateEasing(ids: string[], easing: KeyframeEasing, bezier?: BezierCurve) {
+    const idSet = new Set(ids);
+    onChangeKeyframes(
+      sortBlurKeyframes(
+        sorted.map((k) => (idSet.has(k.id) ? { ...k, easing, bezier } : k)),
+      ),
+    );
+  }
+
+  function batchDelete(ids: string[]) {
+    const idSet = new Set(ids);
+    const next = sorted.filter((k) => !idSet.has(k.id));
+    onChangeKeyframes(next.length ? next : undefined);
+  }
+
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold text-ink">{label}</span>
-        <div className="flex items-center gap-1">
-          <span className="font-mono text-[10.5px] tabular-nums text-muted">
-            {currentBlur}px
-          </span>
-          {sorted.length > 0 && onSeek && (
-            <button
-              type="button"
-              disabled={!prevKf}
-              onClick={() => prevKf && onSeek(prevKf.time)}
-              aria-label="Previous blur keyframe"
-              className="focus-ring grid h-5 w-5 place-items-center rounded border border-line bg-surface text-muted hover:text-ink disabled:opacity-30 cursor-pointer"
-            >
-              <ChevronLeftIcon className="h-2.5 w-2.5" />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={handleToggleKf}
-            title={activeKf ? "Hapus keyframe blur" : "Tambah keyframe blur di playhead"}
-            className={`focus-ring inline-flex h-5 items-center gap-1 rounded border px-1.5 text-[9.5px] font-semibold transition cursor-pointer ${
-              activeKf
-                ? "border-accent bg-accent text-accent-ink"
-                : "border-line bg-surface text-muted hover:border-accent hover:text-ink"
-            }`}
-          >
-            <DiamondIcon className="h-2.5 w-2.5" filled={Boolean(activeKf)} />
-            {activeKf ? "Keyed" : "Key"}
-          </button>
-          {sorted.length > 0 && onSeek && (
-            <button
-              type="button"
-              disabled={!nextKf}
-              onClick={() => nextKf && onSeek(nextKf.time)}
-              aria-label="Next blur keyframe"
-              className="focus-ring grid h-5 w-5 place-items-center rounded border border-line bg-surface text-muted hover:text-ink disabled:opacity-30 cursor-pointer"
-            >
-              <ChevronRightIcon className="h-2.5 w-2.5" />
-            </button>
-          )}
-        </div>
-      </div>
+    <div className="space-y-2">
+      <PremiereKeyframeLane
+        compact
+        label={`${label} · ${currentBlur}px`}
+        rangeStart={minTime}
+        rangeEnd={safeMax}
+        currentTime={clampedTime}
+        keyframes={sorted.map((k) => ({
+          id: k.id,
+          time: k.time,
+          easing: k.easing,
+          bezier: k.bezier,
+          label: `${Math.round(k.blur)}px`,
+        }))}
+        selectedIds={selectedKfIds}
+        onSelectIds={setSelectedKfIds}
+        activeSegmentEndId={activeSegEndId}
+        onSelectSegmentEndId={setActiveSegEndId}
+        onUpdateTimes={batchUpdateTimes}
+        onUpdateEasing={batchUpdateEasing}
+        onDeleteIds={batchDelete}
+        onSeek={onSeek}
+        onToggleKeyframe={handleToggleKf}
+        isAtKeyframe={Boolean(activeKf)}
+      />
 
       <input
         type="range"
@@ -146,69 +153,23 @@ export default function BlurKeyframeControl({
         onChange={(e) => handleSliderChange(Number(e.target.value))}
       />
 
-      {sorted.length > 0 && (
-        <div className="space-y-1.5 pt-0.5">
-          {activeKf && (
-            <div className="border-t border-line/70 pt-2">
-              <EasingGraphEditor
-                compact
-                label="Easing Blur"
-                easing={activeKf.easing ?? "ease-in-out"}
-                bezier={activeKf.bezier}
-                segmentLabel={
-                  prevKf
-                    ? `${formatTime(prevKf.time, true)} → ${formatTime(activeKf.time, true)}`
-                    : formatTime(activeKf.time, true)
-                }
-                onChange={(easing, bezier) =>
-                  onChangeKeyframes(
-                    sorted.map((k) =>
-                      k.id === activeKf.id ? { ...k, easing, bezier } : k,
-                    ),
-                  )
-                }
-                onApplyAll={(easing, bezier) =>
-                  onChangeKeyframes(
-                    sorted.map((k) => ({ ...k, easing, bezier })),
-                  )
-                }
-              />
-            </div>
-          )}
-          <div className="flex flex-wrap items-center gap-1">
-            {sorted.map((kf) => {
-              const isActive = activeKf?.id === kf.id;
-              return (
-                <span
-                  key={kf.id}
-                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums transition ${
-                    isActive
-                      ? "border-accent/60 bg-accent/15 text-accent"
-                      : "border-line bg-paper text-muted"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSeek?.(kf.time)}
-                    className="cursor-pointer hover:text-ink"
-                  >
-                    {formatTime(kf.time, true)} · {Math.round(kf.blur)}px
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = sorted.filter((k) => k.id !== kf.id);
-                      onChangeKeyframes(next.length ? next : undefined);
-                    }}
-                    aria-label="Hapus keyframe"
-                    className="opacity-65 hover:opacity-100 cursor-pointer"
-                  >
-                    <XIcon className="h-2.5 w-2.5" />
-                  </button>
-                </span>
-              );
-            })}
-          </div>
+      {activeSeg.target && (
+        <div className="border-t border-line/70 pt-2">
+          <EasingGraphEditor
+            compact
+            label="Easing Blur"
+            easing={activeSeg.target.easing ?? "ease-in-out"}
+            bezier={activeSeg.target.bezier}
+            segmentLabel={activeSeg.label}
+            onChange={(easing, bezier) =>
+              batchUpdateEasing([activeSeg.target!.id], easing, bezier)
+            }
+            onApplyAll={(easing, bezier) =>
+              onChangeKeyframes(
+                sorted.map((k) => ({ ...k, easing, bezier })),
+              )
+            }
+          />
         </div>
       )}
     </div>

@@ -8,6 +8,7 @@ import { isLoopEffect } from "@/lib/text-animations";
 import {
   sampleTextKeyframes,
   sortKeyframes,
+  type BezierCurve,
   type KeyframeEasing,
   type PresetSoundRef,
   type SavedPreset,
@@ -21,8 +22,8 @@ import { BookmarkPlus, Cloud, HardDrive, Pencil, Volume2 } from "lucide-react";
 import AnimationPreviewGrid, { type AnimationMode } from "./AnimationPreviewGrid";
 import BlurKeyframeControl from "./BlurKeyframeControl";
 import EasingGraphEditor from "./EasingGraphEditor";
-import MotionPresetPicker from "./MotionPresetPicker";
-import { buildMotionKeyframes } from "@/lib/motion-presets";
+import { EasingControlButton } from "./EasingPicker";
+import PremiereKeyframeLane, { resolveActiveSegment } from "./PremiereKeyframeLane";
 import { PosterizeFpsControl } from "./EffectsLibraryPanel";
 import {
   AlignCenterIcon,
@@ -1380,7 +1381,7 @@ export default function TextPanel({
                   )}
                 </div>
               ) : (
-                <div className="border-t border-line pt-2.5">
+                <div className="space-y-2.5 border-t border-line pt-2.5">
                   <SliderField
                     label={t("text.animDuration")}
                     value={layer.animDuration}
@@ -1390,6 +1391,27 @@ export default function TextPanel({
                     onChange={(animDuration) => onChange(layer.id, { animDuration })}
                     format={(value) => `${value.toFixed(2)}s`}
                   />
+                  {animMode !== "loop" && activeAnimValue !== "none" && (
+                    animMode === "exit" ? (
+                      <EasingControlButton
+                        label="Easing Keluar (Out)"
+                        value={layer.exitEasing ?? "easeInCubic"}
+                        bezier={layer.exitBezier}
+                        onChange={(exitEasing, exitBezier) =>
+                          onChange(layer.id, { exitEasing, exitBezier })
+                        }
+                      />
+                    ) : (
+                      <EasingControlButton
+                        label="Easing Masuk (In)"
+                        value={layer.enterEasing ?? "easeOutCubic"}
+                        bezier={layer.enterBezier}
+                        onChange={(enterEasing, enterBezier) =>
+                          onChange(layer.id, { enterEasing, enterBezier })
+                        }
+                      />
+                    )
+                  )}
                 </div>
               )}
 
@@ -1559,13 +1581,16 @@ function KeyframeSection({
   onSeek?: (time: number) => void;
 }) {
   const { t } = useI18n();
+  const [selectedKfIds, setSelectedKfIds] = useState<string[]>([]);
+  const [activeSegEndId, setActiveSegEndId] = useState<string | null>(null);
   const clampedTime = Math.round(clamp(time, layer.start, Math.max(layer.start, layer.end)) * 100) / 100;
   const keyframes = sortKeyframes(layer.keyframes);
   const sampled = sampleTextKeyframes(layer, clampedTime);
   const activeKf = keyframes.find((k) => Math.abs(k.time - clampedTime) <= KF_MATCH_TOL) ?? null;
-
-  const prevKf = [...keyframes].reverse().find((k) => k.time < clampedTime - KF_MATCH_TOL) ?? null;
-  const nextKf = keyframes.find((k) => k.time > clampedTime + KF_MATCH_TOL) ?? null;
+  const activeSeg = useMemo(
+    () => resolveActiveSegment(keyframes, activeSegEndId, clampedTime, KF_MATCH_TOL),
+    [keyframes, activeSegEndId, clampedTime],
+  );
 
   function upsertKeyframe(
     patch: Partial<
@@ -1608,68 +1633,57 @@ function KeyframeSection({
     onChange(layer.id, { keyframes: sortKeyframes([...keyframes, created]) });
   }
 
-  function removeKeyframe(id: string) {
-    const next = keyframes.filter((k) => k.id !== id);
+  function batchUpdateTimes(updates: Array<{ id: string; time: number }>) {
+    const map = new Map(updates.map((u) => [u.id, u.time]));
+    onChange(layer.id, {
+      keyframes: sortKeyframes(
+        keyframes.map((k) => (map.has(k.id) ? { ...k, time: map.get(k.id)! } : k)),
+      ),
+    });
+  }
+
+  function batchUpdateEasing(ids: string[], easing: KeyframeEasing, bezier?: BezierCurve) {
+    const idSet = new Set(ids);
+    onChange(layer.id, {
+      keyframes: sortKeyframes(
+        keyframes.map((k) => (idSet.has(k.id) ? { ...k, easing, bezier } : k)),
+      ),
+    });
+  }
+
+  function batchDelete(ids: string[]) {
+    const idSet = new Set(ids);
+    const next = keyframes.filter((k) => !idSet.has(k.id));
     onChange(layer.id, { keyframes: next.length ? next : undefined });
   }
 
   return (
     <div className="space-y-2.5 pt-1">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <DiamondIcon
-            filled={Boolean(activeKf)}
-            className={`h-3.5 w-3.5 shrink-0 ${activeKf ? "text-accent" : "text-muted"}`}
-          />
-          <span className="truncate text-[11px] font-semibold text-ink">
-            {t("text.keyframes")}
-          </span>
-          {keyframes.length > 0 && (
-            <span className="font-mono text-[10px] tabular-nums text-muted">
-              {keyframes.length}
-            </span>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            disabled={!prevKf || !onSeek}
-            onClick={() => prevKf && onSeek?.(prevKf.time)}
-            title={t("text.kfPrev")}
-            aria-label={t("text.kfPrev")}
-            className="focus-ring grid h-6 w-6 place-items-center rounded-md border border-line bg-surface text-ink transition hover:border-accent disabled:opacity-30 cursor-pointer"
-          >
-            <ChevronLeftIcon className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            onClick={toggleKeyframeAtPlayhead}
-            title={activeKf ? t("text.kfRemove") : t("text.kfAdd")}
-            className={`focus-ring inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] font-semibold whitespace-nowrap transition cursor-pointer ${
-              activeKf
-                ? "border-accent bg-accent text-accent-ink"
-                : "border-line bg-surface text-ink hover:border-accent"
-            }`}
-          >
-            <DiamondIcon filled={Boolean(activeKf)} className="h-2.5 w-2.5" />
-            <span>{activeKf ? t("text.kfRemove") : t("text.kfAdd")}</span>
-          </button>
-          <button
-            type="button"
-            disabled={!nextKf || !onSeek}
-            onClick={() => nextKf && onSeek?.(nextKf.time)}
-            title={t("text.kfNext")}
-            aria-label={t("text.kfNext")}
-            className="focus-ring grid h-6 w-6 place-items-center rounded-md border border-line bg-surface text-ink transition hover:border-accent disabled:opacity-30 cursor-pointer"
-          >
-            <ChevronRightIcon className="h-3 w-3" />
-          </button>
-        </div>
-      </div>
+      <PremiereKeyframeLane
+        label={t("text.keyframes")}
+        rangeStart={layer.start}
+        rangeEnd={Math.max(layer.start + 0.1, layer.end)}
+        currentTime={clampedTime}
+        keyframes={keyframes.map((kf) => ({
+          id: kf.id,
+          time: kf.time,
+          easing: kf.easing,
+          bezier: kf.bezier,
+          label: `${Math.round(kf.scale * 100)}%`,
+        }))}
+        selectedIds={selectedKfIds}
+        onSelectIds={setSelectedKfIds}
+        activeSegmentEndId={activeSegEndId}
+        onSelectSegmentEndId={setActiveSegEndId}
+        onUpdateTimes={batchUpdateTimes}
+        onUpdateEasing={batchUpdateEasing}
+        onDeleteIds={batchDelete}
+        onSeek={onSeek}
+        onToggleKeyframe={toggleKeyframeAtPlayhead}
+        isAtKeyframe={Boolean(activeKf)}
+      />
 
-      {keyframes.length === 0 ? (
-        <p className="text-[10.5px] leading-relaxed text-muted">{t("text.kfHint")}</p>
-      ) : (
+      {keyframes.length > 0 && (
         <div className="space-y-2.5">
           <div className="grid grid-cols-2 gap-2">
             <SliderField
@@ -1723,18 +1737,16 @@ function KeyframeSection({
             suffix="°"
           />
 
-          {activeKf && (
+          {activeSeg.target && (
             <div className="border-t border-line pt-2">
               <EasingGraphEditor
                 label={t("text.kfEasing")}
-                easing={activeKf.easing ?? "ease-in-out"}
-                bezier={activeKf.bezier}
-                segmentLabel={
-                  prevKf
-                    ? `${formatTime(prevKf.time, true)} → ${formatTime(activeKf.time, true)}`
-                    : formatTime(activeKf.time, true)
+                easing={activeSeg.target.easing ?? "ease-in-out"}
+                bezier={activeSeg.target.bezier}
+                segmentLabel={activeSeg.label}
+                onChange={(easing, bezier) =>
+                  batchUpdateEasing([activeSeg.target!.id], easing, bezier)
                 }
-                onChange={(easing, bezier) => upsertKeyframe({ easing, bezier })}
                 onApplyAll={(easing, bezier) =>
                   onChange(
                     layer.id,
@@ -1748,69 +1760,8 @@ function KeyframeSection({
               />
             </div>
           )}
-
-          <div className="flex flex-wrap gap-1 pt-0.5">
-            {keyframes.map((kf) => {
-              const isCurrent = Math.abs(kf.time - clampedTime) <= KF_MATCH_TOL;
-              return (
-                <div
-                  key={kf.id}
-                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums transition ${
-                    isCurrent
-                      ? "border-accent bg-accent/20 font-semibold text-ink"
-                      : "border-line bg-surface text-muted hover:border-line-strong"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSeek?.(kf.time)}
-                    className="inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <DiamondIcon
-                      filled={isCurrent}
-                      className={`h-2.5 w-2.5 ${isCurrent ? "text-accent" : "text-muted"}`}
-                    />
-                    {formatTime(kf.time, true)}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => removeKeyframe(kf.id)}
-                    aria-label={t("text.kfRemove")}
-                    className="opacity-65 hover:opacity-100 cursor-pointer"
-                  >
-                    <XIcon className="h-2.5 w-2.5" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
         </div>
       )}
-
-      <div className="border-t border-line pt-2.5">
-        <MotionPresetPicker
-          hasKeyframes={keyframes.length > 0}
-          onApply={(preset, span) => {
-            const generated = buildMotionKeyframes(
-              preset,
-              {
-                x: layer.x,
-                y: layer.y,
-                scale: 1,
-                rotation: layer.rotation ?? 0,
-                opacity: 1,
-              },
-              layer.start,
-              Math.max(layer.start + 0.15, layer.end),
-              span,
-              () => uid("kf"),
-            );
-            onChange(layer.id, { keyframes: generated });
-            onSeek?.(generated[0]?.time ?? layer.start);
-          }}
-          onClear={() => onChange(layer.id, { keyframes: undefined })}
-        />
-      </div>
     </div>
   );
 }
