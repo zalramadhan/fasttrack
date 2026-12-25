@@ -3,19 +3,16 @@
   "version": "0.3.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -p 3000 -H 0.0.0.0",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "promote:admin": "node --env-file=.env.local scripts/promote-admin.mjs",
     "setup:ytdlp": "python3 -m venv .tools/ytdlp-venv && .tools/ytdlp-venv/bin/pip install -U yt-dlp",
     "setup:browser": "npx playwright-core install chromium",
-    "setup:media": "bash scripts/setup-media.sh",
-    "media:migrate": "node --env-file-if-exists=.env.local scripts/migrate-media.mjs"
+    "setup:media": "bash scripts/setup-media.sh"
   },
   "dependencies": {
-    "@supabase/ssr": "^0.12.7",
-    "@supabase/supabase-js": "^2.119.2",
+    "firebase": "^13.5.1",
     "lucide-react": "^1.77.0",
     "motion": "^14.14.0",
     "next": "16.4.6",
@@ -24,10 +21,12 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@tailwindcss/postcss": "4.3.5",
     "@types/node": "^22.10.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "eslint": "^10.17.0",
     "tailwindcss": "4.3.5",
     "typescript": "^5.7.0"
   }

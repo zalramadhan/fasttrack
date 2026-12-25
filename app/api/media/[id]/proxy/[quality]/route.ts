@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/server/auth";
 import { fileResponse } from "@/lib/server/file-response";
+import { readGuestId } from "@/lib/server/guest-session";
 import {
   previewFilePath,
   type PreviewQuality,
@@ -18,9 +18,9 @@ export async function GET(
   req: Request,
   ctx: { params: Promise<{ id: string; quality: string }> },
 ) {
-  const user = await getCurrentUser();
-  if (!user) {
-    return NextResponse.json({ error: "Silakan login dulu." }, { status: 401 });
+  const guestId = readGuestId(req);
+  if (!guestId) {
+    return NextResponse.json({ error: "Media tidak ditemukan." }, { status: 404 });
   }
 
   const { id, quality: rawQuality } = await ctx.params;
@@ -30,7 +30,7 @@ export async function GET(
   }
 
   const meta = await readAsset(id);
-  if (!meta || (meta.ownerId && meta.ownerId !== user.id)) {
+  if (!meta || meta.ownerId !== guestId) {
     return NextResponse.json({ error: "Media tidak ditemukan." }, { status: 404 });
   }
   if (meta.kind !== "video") {

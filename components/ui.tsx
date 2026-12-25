@@ -9,13 +9,29 @@ export function Panel({
   children,
   className = "",
   padded = true,
+  flat = false,
 }: {
   title?: string;
   action?: ReactNode;
   children: ReactNode;
   className?: string;
   padded?: boolean;
+  /** Render edge-to-edge without outer card border/radius (for studio panes). */
+  flat?: boolean;
 }) {
+  if (flat) {
+    return (
+      <section className={className}>
+        {action && (
+          <div className="mb-3 flex items-center justify-between gap-2">
+            {title ? <h2 className="label">{title}</h2> : <span />}
+            {action}
+          </div>
+        )}
+        <div>{children}</div>
+      </section>
+    );
+  }
   return (
     <section className={`card overflow-hidden ${className}`}>
       {title && (
@@ -82,6 +98,7 @@ export function SliderField({
   onChange,
   suffix = "",
   format,
+  disabled = false,
 }: {
   label: string;
   value: number;
@@ -91,6 +108,7 @@ export function SliderField({
   onChange: (value: number) => void;
   suffix?: string;
   format?: (value: number) => string;
+  disabled?: boolean;
 }) {
   return (
     <Field label={label} hint={`${format ? format(value) : value}${suffix}`}>
@@ -99,9 +117,10 @@ export function SliderField({
         min={min}
         max={max}
         step={step}
+        disabled={disabled}
         value={clamp(value, min, max)}
         onChange={(event) => onChange(Number(event.target.value))}
-        className="focus-ring rounded-full"
+        className="focus-ring rounded-full disabled:opacity-40"
       />
     </Field>
   );

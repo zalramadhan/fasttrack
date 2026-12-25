@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { assertMediaFile, runExport, type AudioClip } from "./ffmpeg";
+import { assertMediaFile, runExport, type AudioClip, type SfxInputClip } from "./ffmpeg";
 import {
   EXPORTS_DIR,
   assetFilePath,
@@ -11,12 +11,13 @@ import {
   readJson,
   writeJson,
 } from "./storage";
-import type { ExportClip } from "@/lib/types";
+import type { ExportClip, SfxExportClip } from "@/lib/types";
 
 export type StoredExportConfig = {
   clips: ExportClip[];
   transitions: number[];
   musicId: string | null;
+  sfxClips?: SfxExportClip[];
   duration: number;
   fps: number;
   width: number;
@@ -26,6 +27,8 @@ export type StoredExportConfig = {
   sourceVolume: number;
   musicVolume: number;
   musicOffset: number;
+  musicFadeIn?: number;
+  musicFadeOut?: number;
   bitrateMbps: number;
   totalFrames: number;
   fileName: string;
@@ -64,6 +67,7 @@ export async function createExportJob(input: {
   clips: ExportClip[];
   transitions?: number[];
   musicId: string | null;
+  sfxClips?: SfxExportClip[];
   fps: number;
   width: number;
   height: number;
@@ -72,7 +76,10 @@ export async function createExportJob(input: {
   sourceVolume: number;
   musicVolume: number;
   musicOffset: number;
+  musicFadeIn?: number;
+  musicFadeOut?: number;
   bitrateMbps: number;
+  fileName?: string;
 }) {
   if (!Array.isArray(input.clips) || input.clips.length === 0) {
     throw new Error("Tidak ada video untuk diexport.");
@@ -93,10 +100,14 @@ export async function createExportJob(input: {
     if (!Number.isFinite(duration) || duration < 0.1) {
       throw new Error("Durasi klip tidak valid.");
     }
+    const rawVol = clip.volume === undefined ? 1 : Number(clip.volume);
+    const rawSpeed = clip.speed === undefined ? 1 : Number(clip.speed);
     clips.push({
       sourceId: clip.sourceId,
       trimStart: Math.max(0, Number(clip.trimStart) || 0),
       duration,
+      volume: Number.isFinite(rawVol) ? Math.max(0, Math.min(1, rawVol)) : 1,
+      speed: Number.isFinite(rawSpeed) ? Math.max(0.5, Math.min(2, rawSpeed)) : 1,
     });
   }
 
@@ -122,7 +133,32 @@ export async function createExportJob(input: {
     }
   }
 
-  const fps = input.fps === 24 ? 24 : 30;
+  const sfxClips: SfxExportClip[] = [];
+  if (Array.isArray(input.sfxClips)) {
+    for (const sfx of input.sfxClips.slice(0, 24)) {
+      const asset = await readAsset(sfx.sourceId);
+      if (
+        !asset ||
+        asset.kind !== "audio" ||
+        (asset.ownerId && asset.ownerId !== input.ownerId)
+      ) {
+        throw new Error("Salah satu file SFX/voiceover tidak ditemukan.");
+      }
+      if (sfx.start >= totalDuration) continue;
+      const clampedDuration = Math.min(sfx.duration, Math.max(0.05, totalDuration - sfx.start));
+      sfxClips.push({
+        sourceId: sfx.sourceId,
+        start: Math.max(0, sfx.start),
+        trimStart: Math.max(0, sfx.trimStart),
+        duration: clampedDuration,
+        volume: Math.max(0, Math.min(1.5, sfx.volume)),
+        fadeIn: Math.max(0, Math.min(clampedDuration / 2, sfx.fadeIn ?? 0)),
+        fadeOut: Math.max(0, Math.min(clampedDuration / 2, sfx.fadeOut ?? 0)),
+      });
+    }
+  }
+
+  const fps = input.fps === 60 ? 60 : input.fps === 24 ? 24 : 30;
   const width = Math.round(input.width);
   const height = Math.round(input.height);
   if (width < 240 || height < 240 || width > 1920 || height > 1920) {
@@ -133,16 +169,26 @@ export async function createExportJob(input: {
   }
 
   const totalFrames = Math.round(totalDuration * fps);
-  if (totalFrames < 1 || totalFrames > 6000) throw new Error("Durasi export tidak valid.");
+  if (totalFrames < 1 || totalFrames > 12000) throw new Error("Durasi export tidak valid.");
 
   const id = crypto.randomUUID();
   const dir = exportDir(id);
   await ensureDir(dir);
 
+  const rawStem = String(input.fileName ?? "")
+    .replace(/\.mp4$/i, "")
+    .replace(/[^a-zA-Z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  const safeFileName = rawStem
+    ? `${rawStem}.mp4`
+    : `fasttrack-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.mp4`;
+
   const config: StoredExportConfig = {
     clips,
     transitions,
     musicId: input.musicId,
+    sfxClips,
     duration: totalDuration,
     fps,
     width,
@@ -152,9 +198,11 @@ export async function createExportJob(input: {
     sourceVolume: Math.min(1, Math.max(0, input.sourceVolume)),
     musicVolume: Math.min(1, Math.max(0, input.musicVolume)),
     musicOffset: Math.max(0, input.musicOffset),
+    musicFadeIn: Math.max(0, Math.min(10, Number(input.musicFadeIn) || 0)),
+    musicFadeOut: Math.max(0, Math.min(10, Number(input.musicFadeOut) || 0)),
     bitrateMbps: Math.max(2, Math.min(12, input.bitrateMbps || 7)),
     totalFrames,
-    fileName: `fasttrack-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.mp4`,
+    fileName: safeFileName,
   };
 
   await writeJson(path.join(dir, "config.json"), config);
@@ -214,12 +262,35 @@ export async function startEncoding(id: string) {
     if (!asset) throw new Error("Video sumber hilang, upload ulang.");
     const clipPath = await assetFilePath(asset);
     await assertMediaFile(clipPath);
-    audioClips.push({ path: clipPath, trimStart: clip.trimStart, duration: clip.duration });
+    audioClips.push({
+      path: clipPath,
+      trimStart: clip.trimStart,
+      duration: clip.duration,
+      volume: clip.volume ?? 1,
+      speed: clip.speed ?? 1,
+    });
   }
 
   const music = config.musicId ? await readAsset(config.musicId) : null;
   const musicPath = music ? await assetFilePath(music) : null;
   if (musicPath) await assertMediaFile(musicPath);
+
+  const sfxInputs: SfxInputClip[] = [];
+  for (const sfx of config.sfxClips ?? []) {
+    const asset = await readAsset(sfx.sourceId);
+    if (!asset) throw new Error("File SFX/voiceover hilang.");
+    const sfxPath = await assetFilePath(asset);
+    await assertMediaFile(sfxPath);
+    sfxInputs.push({
+      path: sfxPath,
+      start: sfx.start,
+      trimStart: sfx.trimStart,
+      duration: sfx.duration,
+      volume: sfx.volume,
+      fadeIn: sfx.fadeIn ?? 0,
+      fadeOut: sfx.fadeOut ?? 0,
+    });
+  }
 
   const framesPath = path.join(exportDir(id), "frames.mjpeg");
   const outputPath = path.join(exportDir(id), config.fileName);
@@ -235,6 +306,7 @@ export async function startEncoding(id: string) {
       clips: audioClips,
       transitions: config.transitions,
       musicPath,
+      sfxClips: sfxInputs,
       framesPath,
       outputPath,
       duration: config.duration,
@@ -245,6 +317,8 @@ export async function startEncoding(id: string) {
       sourceVolume: config.sourceVolume,
       musicVolume: config.musicVolume,
       musicOffset: config.musicOffset,
+      musicFadeIn: config.musicFadeIn ?? 0,
+      musicFadeOut: config.musicFadeOut ?? 0,
       bitrateMbps: config.bitrateMbps,
     },
     (ratio) => {

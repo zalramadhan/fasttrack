@@ -3,14 +3,10 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/server/auth";
-import { consumeRateLimit } from "@/lib/server/db";
+import { verifyFirebaseCaller } from "@/lib/server/firebase-rest";
+import { attachGuestCookie, getOrCreateGuestSession } from "@/lib/server/guest-session";
+import { consumeRateLimit } from "@/lib/server/memory-rate-limit";
 import { startPreview } from "@/lib/server/preview";
-import {
-  deleteRemoteAsset,
-  persistAsset,
-  removeRemoteUsage,
-} from "@/lib/server/media-storage";
 import {
   UPLOAD_IP_LIMIT,
   UPLOAD_USER_LIMIT,
@@ -38,13 +34,12 @@ const MAX_VIDEO = 400 * 1024 * 1024;
 const MAX_AUDIO = 40 * 1024 * 1024;
 
 export async function POST(req: Request) {
-  const user = await getCurrentUser();
-  if (!user) {
-    return NextResponse.json({ error: "Silakan login dulu." }, { status: 401 });
-  }
+  const { guestId, isNew } = getOrCreateGuestSession(req);
+  const caller = await verifyFirebaseCaller(req);
+  const plan = caller?.plan === "lifetime" ? "lifetime" : "free";
 
   const retryAfter = Math.max(
-    await consumeRateLimit(`upload:user:${user.id}`, UPLOAD_USER_LIMIT, UPLOAD_WINDOW_MS),
+    await consumeRateLimit(`upload:guest:${guestId}`, UPLOAD_USER_LIMIT, UPLOAD_WINDOW_MS),
     await consumeRateLimit(`upload:ip:${clientIp(req)}`, UPLOAD_IP_LIMIT, UPLOAD_WINDOW_MS),
   );
   if (retryAfter) return tooManyRequests(retryAfter);
@@ -90,10 +85,10 @@ export async function POST(req: Request) {
     }
 
     await cleanupOld(UPLOADS_DIR);
-    const used = await userUploadBytes(user.id);
-    if (used + file.size > userUploadQuota(user.plan)) {
+    const used = await userUploadBytes(guestId);
+    if (used + file.size > userUploadQuota(plan)) {
       return NextResponse.json(
-        { error: "Kuota media akunmu tidak cukup. Hapus project lama dulu." },
+        { error: "Kuota media sementara tidak cukup. Hapus klip lama dulu." },
         { status: 413 },
       );
     }
@@ -103,8 +98,13 @@ export async function POST(req: Request) {
     await ensureDir(dir);
 
     const target = path.join(dir, `file.${ext}`);
-    const stream = Readable.fromWeb(file.stream() as Parameters<typeof Readable.fromWeb>[0]);
-    await pipeline(stream, createWriteStream(target));
+    try {
+      const stream = Readable.fromWeb(file.stream() as Parameters<typeof Readable.fromWeb>[0]);
+      await pipeline(stream, createWriteStream(target));
+    } catch (writeErr) {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+      throw writeErr;
+    }
 
     const meta: AssetMeta = {
       id,
@@ -114,30 +114,16 @@ export async function POST(req: Request) {
       ext,
       size: file.size,
       createdAt: Date.now(),
-      ownerId: user.id,
+      ownerId: guestId,
     };
     await writeJson(path.join(dir, "meta.json"), meta);
-    try {
-      await persistAsset(meta, target);
-    } catch (error) {
-      console.error("[upload/storage]", error);
-      if (await deleteRemoteAsset(meta)) {
-        await removeRemoteUsage(meta).catch(() => {});
-      }
-      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
-      return NextResponse.json(
-        { error: "Gagal menyimpan media ke penyimpanan permanen." },
-        { status: 503 },
-      );
-    }
 
     void cleanupOld(UPLOADS_DIR);
     if (kind === "video" && file.size > 20 * 1024 * 1024) {
-      // Warm the half-resolution proxy while the user starts editing.
       startPreview(meta, "half");
     }
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       asset: {
         id,
         url: `/api/media/${id}`,
@@ -145,9 +131,9 @@ export async function POST(req: Request) {
         kind: meta.kind,
       },
     });
+    return attachGuestCookie(response, req, guestId, isNew);
   } catch (error) {
     console.error("[upload]", error);
     return NextResponse.json({ error: "Gagal menyimpan file." }, { status: 500 });
   }
 }
-

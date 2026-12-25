@@ -1,4 +1,128 @@
-import type { TextLayer } from "./types";
+import type { AspectRatio, TextLayer, VideoFrame } from "./types";
+
+export type CardTemplate = {
+  id: string;
+  labelKey:
+    | "template.cleanVertical"
+    | "template.cinemaBlur"
+    | "template.squareQuote"
+    | "template.wideStory";
+  ratio: AspectRatio;
+  videoFrame: VideoFrame;
+  textPatch: Partial<TextLayer>;
+};
+
+export const CARD_TEMPLATES: CardTemplate[] = [
+  {
+    id: "clean-vertical",
+    labelKey: "template.cleanVertical",
+    ratio: "9:16",
+    videoFrame: {
+      background: "crop",
+      blur: 24,
+      backgroundDim: 0.25,
+      backgroundColor: "#101110",
+      zoom: 1,
+      offsetX: 0,
+      offsetY: 0,
+    },
+    textPatch: {
+      fontFamily: "Inter",
+      fontSize: 92,
+      fontWeight: 700,
+      letterSpacing: 0,
+      lineHeight: 1.12,
+      color: "#ffffff",
+      outlineWidth: 0,
+      transform: "none",
+      align: "center",
+      x: 0.5,
+      y: 0.5,
+    },
+  },
+  {
+    id: "cinema-blur",
+    labelKey: "template.cinemaBlur",
+    ratio: "9:16",
+    videoFrame: {
+      background: "blur",
+      blur: 32,
+      backgroundDim: 0.35,
+      backgroundColor: "#101110",
+      zoom: 1,
+      offsetX: 0,
+      offsetY: 0,
+    },
+    textPatch: {
+      fontFamily: "Instrument Serif",
+      fontSize: 108,
+      fontWeight: 400,
+      letterSpacing: 0,
+      lineHeight: 1.06,
+      color: "#f8f4ee",
+      outlineWidth: 0,
+      transform: "none",
+      align: "center",
+      x: 0.5,
+      y: 0.2,
+    },
+  },
+  {
+    id: "square-quote",
+    labelKey: "template.squareQuote",
+    ratio: "1:1",
+    videoFrame: {
+      background: "solid",
+      blur: 20,
+      backgroundDim: 0.2,
+      backgroundColor: "#141614",
+      zoom: 1,
+      offsetX: 0,
+      offsetY: 0,
+    },
+    textPatch: {
+      fontFamily: "Cormorant Garamond",
+      fontSize: 96,
+      fontWeight: 600,
+      letterSpacing: 0,
+      lineHeight: 1.12,
+      color: "#f6efe4",
+      outlineWidth: 0,
+      transform: "none",
+      align: "center",
+      x: 0.5,
+      y: 0.5,
+    },
+  },
+  {
+    id: "wide-story",
+    labelKey: "template.wideStory",
+    ratio: "16:9",
+    videoFrame: {
+      background: "blur",
+      blur: 26,
+      backgroundDim: 0.3,
+      backgroundColor: "#0e100f",
+      zoom: 1,
+      offsetX: 0,
+      offsetY: 0,
+    },
+    textPatch: {
+      fontFamily: "Space Grotesk",
+      fontSize: 64,
+      fontWeight: 600,
+      letterSpacing: 1,
+      lineHeight: 1.25,
+      color: "#ffffff",
+      outlineWidth: 3,
+      outlineColor: "#101110",
+      transform: "uppercase",
+      align: "center",
+      x: 0.5,
+      y: 0.82,
+    },
+  },
+];
 
 export type TextStylePreset = {
   id: string;

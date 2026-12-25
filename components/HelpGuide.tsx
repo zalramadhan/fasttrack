@@ -1,6 +1,5 @@
 "use client";
 
-import type { PublicUser } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
 import AccountMenu from "./AccountMenu";
 import LanguageToggle from "./LanguageToggle";
@@ -10,19 +9,18 @@ import {
   DownloadIcon,
   FilmIcon,
   HelpIcon,
-  MailIcon,
   SaveIcon,
   TypeIcon,
 } from "./icons";
 
-export default function HelpGuide({ user }: { user: PublicUser | null }) {
+export default function HelpGuide() {
   const { t } = useI18n();
 
   const sections = [
     { icon: FilmIcon, title: "help.quickTitle", body: "help.quickBody" },
     { icon: SaveIcon, title: "help.saveTitle", body: "help.saveBody" },
-    { icon: MailIcon, title: "help.verifyTitle", body: "help.verifyBody" },
     { icon: TypeIcon, title: "help.editTitle", body: "help.editBody" },
+    { icon: HelpIcon, title: "help.verifyTitle", body: "help.verifyBody" },
     { icon: DownloadIcon, title: "help.exportTitle", body: "help.exportBody" },
   ] as const;
 
@@ -46,13 +44,7 @@ export default function HelpGuide({ user }: { user: PublicUser | null }) {
           <div className="flex items-center gap-2">
             <LanguageToggle />
             <ThemeToggle />
-            {user ? (
-              <AccountMenu user={user} />
-            ) : (
-              <a href="/login" className="btn">
-                {t("auth.login")}
-              </a>
-            )}
+            <AccountMenu />
           </div>
         </div>
       </header>
@@ -62,15 +54,15 @@ export default function HelpGuide({ user }: { user: PublicUser | null }) {
           <div>
             <p className="label">fasttrack guide</p>
             <h1 className="mt-1 flex items-center gap-2 text-[30px] font-semibold tracking-[-0.03em] text-ink">
-              <HelpIcon className="h-7 w-7 text-emerald-600 dark:text-emerald-400" />
+              <HelpIcon className="h-7 w-7 text-accent" />
               {t("help.title")}
             </h1>
             <p className="mt-1 max-w-[62ch] text-[13px] leading-relaxed text-muted">
               {t("help.subtitle")}
             </p>
           </div>
-          <a href={user ? "/" : "/login"} className="btn">
-            {t(user ? "help.back" : "auth.login")}
+          <a href="/" className="btn btn-primary">
+            {t("help.back")}
           </a>
         </div>
 
@@ -78,7 +70,7 @@ export default function HelpGuide({ user }: { user: PublicUser | null }) {
           {sections.map(({ icon: Icon, title, body }) => (
             <section key={title} className="card p-4">
               <div className="flex items-center gap-2">
-                <span className="grid h-8 w-8 place-items-center rounded-lg border border-emerald-500/25 bg-emerald-500/[0.07] text-emerald-700 dark:text-emerald-300">
+                <span className="grid h-8 w-8 place-items-center rounded-lg border border-accent/30 bg-accent/10 text-accent">
                   <Icon className="h-4 w-4" />
                 </span>
                 <h2 className="text-[13px] font-semibold text-ink">{t(title)}</h2>
@@ -92,17 +84,17 @@ export default function HelpGuide({ user }: { user: PublicUser | null }) {
           <h2 className="text-[13px] font-semibold text-ink">{t("help.accountTitle")}</h2>
           <p className="mt-2 text-[12px] leading-relaxed text-muted">{t("help.accountBody")}</p>
           <div className="mt-3 flex flex-wrap gap-2">
+            <a href="/" className="btn btn-primary">
+              {t("help.back")}
+            </a>
             <a href="/orders" className="btn">
               {t("account.orders")}
-            </a>
-            <a href="/register" className="btn">
-              {t("auth.toRegister")}
             </a>
           </div>
         </section>
 
         <section className="mt-6">
-          <h2 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-emerald-700 dark:text-emerald-300">
+          <h2 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-accent">
             {t("help.faqTitle")}
           </h2>
           <div className="mt-2.5 space-y-2">

@@ -50,10 +50,9 @@ export function isUnsafeMethod(method: string) {
 
 export function applySecurityHeaders(headers: Headers) {
   headers.set("X-Content-Type-Options", "nosniff");
-  headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
-  headers.set("Cross-Origin-Opener-Policy", "same-origin");
+  headers.set("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
   headers.set("Cross-Origin-Resource-Policy", "same-origin");
   headers.set("X-Permitted-Cross-Domain-Policies", "none");
 
@@ -72,15 +71,14 @@ export function applySecurityHeaders(headers: Headers) {
         "default-src 'self'",
         "base-uri 'self'",
         "object-src 'none'",
-        "frame-ancestors 'none'",
-        "frame-src 'none'",
+        "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
         "form-action 'self'",
-        "script-src 'self' 'unsafe-inline'",
+        "script-src 'self' 'unsafe-inline' https://apis.google.com",
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' data: https://fonts.gstatic.com",
         "img-src 'self' data: blob: https:",
         "media-src 'self' blob:",
-        "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
+        "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com wss://*.firebaseio.com",
         "worker-src 'self' blob:",
         "upgrade-insecure-requests",
       ].join("; "),

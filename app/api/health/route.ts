@@ -3,8 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { NextResponse } from "next/server";
-import { createAdminClient } from "@/lib/supabase/admin";
-import { MEDIA_BUCKET } from "@/lib/server/media-storage";
+import { ensureDir, EXPORTS_DIR, storageUsage, UPLOADS_DIR } from "@/lib/server/storage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -74,25 +73,18 @@ function toolChecks() {
 
 export async function GET() {
   const checks: Record<string, ToolCheck> = { ...toolChecks() };
-  let ok = Object.values(checks).every((check) => check.ok);
-
+  let storageOk = true;
   try {
-    const admin = createAdminClient();
-    const { error } = await admin.from("profiles").select("id").limit(1);
-    checks.database = { ok: !error };
-    if (error) ok = false;
-
-    const { data: bucket, error: storageError } = await admin.storage.getBucket(MEDIA_BUCKET);
-    checks.storage = {
-      ok: Boolean(bucket) && !storageError,
-      version: bucket ? MEDIA_BUCKET : undefined,
-    };
-    if (storageError || !bucket) ok = false;
+    await ensureDir(UPLOADS_DIR);
+    await ensureDir(EXPORTS_DIR);
+    await storageUsage();
   } catch {
-    checks.database = { ok: false };
-    checks.storage = { ok: false };
-    ok = false;
+    storageOk = false;
   }
+  checks.localStorage = { ok: storageOk };
+  checks.firebase = { ok: true, version: "client-sdk" };
+
+  const ok = Boolean(checks.ffmpeg?.ok && checks.ffprobe?.ok && storageOk);
 
   return NextResponse.json(
     {

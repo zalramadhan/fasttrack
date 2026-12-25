@@ -1,90 +1,107 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Editor from "./Editor";
-import { importFromLink, uploadMedia } from "@/lib/media";
-import { clearPendingSource, readPendingSource } from "@/lib/pending-source";
-import { useI18n } from "@/lib/i18n";
-import type { MediaAsset, PublicUser, SavedProject } from "@/lib/types";
-import { SpinnerIcon } from "./icons";
-import { Wordmark } from "./Logo";
+import {
+  loadCloudProject,
+  readLocalProject,
+  saveCloudProject,
+  saveLocalProject,
+} from "@/lib/firebase/data";
+import { useFirebase } from "@/lib/firebase/provider";
+import type { SavedProject } from "@/lib/types";
 
-export type SavedProjectState = {
-  project: SavedProject;
-  updatedAt: number;
-};
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve(null), ms);
+    promise
+      .then((value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      })
+      .catch(() => {
+        window.clearTimeout(timer);
+        resolve(null);
+      });
+  });
+}
 
-export default function Home({
-  user,
-  savedProject,
-  shopeeUrl,
-}: {
-  user: PublicUser;
-  savedProject: SavedProjectState | null;
-  shopeeUrl: string;
-}) {
-  const { t, errorText } = useI18n();
-  const [asset, setAsset] = useState<MediaAsset | null>(null);
-  const [pendingError, setPendingError] = useState<string | null>(null);
-  const [resolved, setResolved] = useState(false);
-  const pendingStarted = useRef(false);
+export default function Home() {
+  const { profile, settings, getIdToken } = useFirebase();
+  const [initialProject, setInitialProject] = useState<SavedProject | null>(null);
+  const [editorKey, setEditorKey] = useState("boot");
+  const [mounted, setMounted] = useState(false);
+  const localUpdatedAtRef = useRef<number>(0);
+  const interactedRef = useRef(false);
+  const syncedUidRef = useRef<string | null>(null);
 
+  // Open the editor immediately from localStorage without waiting on Firebase or IndexedDB.
   useEffect(() => {
-    if (pendingStarted.current) return;
-    pendingStarted.current = true;
+    const local = readLocalProject();
+    if (local) {
+      localUpdatedAtRef.current = local.updatedAt;
+      setInitialProject(local.project);
+      setEditorKey(`local-${local.updatedAt}`);
+    }
+    setMounted(true);
+  }, []);
 
+  // When a Google user signs in, silently pull their newer cloud project if they haven't edited yet.
+  useEffect(() => {
+    if (!mounted || !profile?.id) return;
+    if (syncedUidRef.current === profile.id) return;
+    syncedUidRef.current = profile.id;
+
+    let cancelled = false;
     void (async () => {
-      const pending = await readPendingSource().catch(() => null);
-      if (pending) {
-        try {
-          const next =
-            pending.kind === "link"
-              ? await importFromLink(pending.url)
-              : await uploadMedia(
-                  new File([pending.blob], pending.name, {
-                    type: pending.blob.type || "video/mp4",
-                  }),
-                  "video",
-                );
-          setAsset(next);
-        } catch (error) {
-          setPendingError(
-            error instanceof Error
-              ? errorText(error.message)
-              : t("common.uploadFailed"),
-          );
-        } finally {
-          // The queued source is consumed once we try it, pass or fail.
-          await clearPendingSource().catch(() => {});
-        }
+      const cloud = await withTimeout(loadCloudProject(profile.id), 5000);
+      if (cancelled || !cloud || interactedRef.current) return;
+      if (cloud.updatedAt > localUpdatedAtRef.current) {
+        localUpdatedAtRef.current = cloud.updatedAt;
+        setInitialProject(cloud.project);
+        setEditorKey(`cloud-${profile.id}-${cloud.updatedAt}`);
       }
-      setResolved(true);
     })();
-  }, [errorText, t]);
 
-  if (!resolved) {
-    return (
-      <div className="grid min-h-screen place-items-center bg-paper text-ink">
-        <div className="flex flex-col items-center gap-3">
-          <Wordmark
-            markClassName="h-8 w-8 text-accent"
-            textClassName="text-[24px] text-ink"
-          />
-          <p className="flex items-center gap-2 text-[12px] text-muted">
-            <SpinnerIcon className="h-3.5 w-3.5" /> {t("start.opening")}
-          </p>
-        </div>
-      </div>
-    );
+    return () => {
+      cancelled = true;
+    };
+  }, [mounted, profile?.id]);
+
+  const handleSaveProject = useCallback(
+    async (project: SavedProject) => {
+      interactedRef.current = true;
+      const updatedAt = saveLocalProject(project);
+      localUpdatedAtRef.current = updatedAt;
+      if (profile) {
+        await saveCloudProject(profile.id, project);
+      }
+    },
+    [profile],
+  );
+
+  // Render the editor shell immediately without blocking on authReady.
+  if (!mounted) {
+    return <div className="min-h-screen bg-paper text-ink" />;
   }
 
   return (
-    <Editor
-      user={user}
-      bootAsset={asset}
-      initialProject={!asset && savedProject ? savedProject.project : null}
-      initialError={pendingError}
-      shopeeUrl={shopeeUrl}
-    />
+    <div
+      onPointerDownCapture={() => {
+        interactedRef.current = true;
+      }}
+      onKeyDownCapture={() => {
+        interactedRef.current = true;
+      }}
+    >
+      <Editor
+        key={editorKey}
+        user={profile}
+        initialProject={initialProject}
+        shopeeUrl={settings.shopeeUrl}
+        onSaveProject={handleSaveProject}
+        getIdToken={getIdToken}
+      />
+    </div>
   );
 }

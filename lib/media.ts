@@ -1,4 +1,5 @@
 import type { MediaAsset } from "./types";
+import { auth } from "./firebase/client";
 
 async function readError(res: Response) {
   try {
@@ -9,20 +10,37 @@ async function readError(res: Response) {
   }
 }
 
+async function optionalAuthHeaders(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) return {};
+  try {
+    const token = await user.getIdToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
 export async function uploadMedia(file: File, kind: "video" | "audio"): Promise<MediaAsset> {
   const form = new FormData();
   form.set("file", file);
   form.set("kind", kind);
-  const res = await fetch("/api/source/upload", { method: "POST", body: form });
+  const authHeaders = await optionalAuthHeaders();
+  const res = await fetch("/api/source/upload", {
+    method: "POST",
+    headers: authHeaders,
+    body: form,
+  });
   if (!res.ok) throw new Error(await readError(res));
   const data = (await res.json()) as { asset: MediaAsset };
   return data.asset;
 }
 
 export async function importFromLink(url: string): Promise<MediaAsset> {
+  const authHeaders = await optionalAuthHeaders();
   const res = await fetch("/api/source/link", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify({ url }),
   });
   if (!res.ok) throw new Error(await readError(res));

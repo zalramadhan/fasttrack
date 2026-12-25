@@ -1,6 +1,4 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { supabaseConfigured } from "@/lib/supabase/admin";
-import { refreshSession } from "@/lib/supabase/proxy";
 import {
   applySecurityHeaders,
   isSameOriginRequest,
@@ -41,11 +39,7 @@ export async function proxy(request: NextRequest) {
 
   const username = process.env.FASTTRACK_USER || "fasttrack";
   const password = process.env.FASTTRACK_PASSWORD || "";
-
-  let response = NextResponse.next();
-  if (supabaseConfigured()) {
-    response = await refreshSession(request);
-  }
+  const response = NextResponse.next();
 
   if (!password) return finalize(response);
 

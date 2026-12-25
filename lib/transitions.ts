@@ -1,4 +1,5 @@
 export type TransitionCategory =
+  | 'dissolve'
   | 'motion'
   | 'light'
   | 'glitch'
@@ -17,6 +18,7 @@ export type TransitionDef = {
 export type TransitionId = string;
 
 export const CATEGORY_LABELS: Record<TransitionCategory, string> = {
+  dissolve: 'Dissolve',
   motion: 'Gerak',
   light: 'Cahaya',
   glitch: 'Glitch',
@@ -26,13 +28,115 @@ export const CATEGORY_LABELS: Record<TransitionCategory, string> = {
 };
 
 export const CATEGORY_ORDER: TransitionCategory[] = [
+  'dissolve',
   'motion',
-  'light',
   'wipe',
+  'light',
   'glitch',
   'warp',
   '3d',
 ];
+
+const dissolve = `
+vec4 transition(vec2 uv) {
+  float p = easeInOut(uProgress);
+  return mix(fromAt(uv), toAt(uv), p);
+}
+`;
+
+const dipBlack = `
+vec4 transition(vec2 uv) {
+  float p = uProgress;
+  if (p < 0.5) {
+    float k = 1.0 - easeInOut(p * 2.0);
+    return vec4(fromAt(uv).rgb * k, 1.0);
+  }
+  float k = easeInOut((p - 0.5) * 2.0);
+  return vec4(toAt(uv).rgb * k, 1.0);
+}
+`;
+
+const dipWhite = `
+vec4 transition(vec2 uv) {
+  float p = uProgress;
+  if (p < 0.5) {
+    float k = easeInOut(p * 2.0);
+    return vec4(mix(fromAt(uv).rgb, vec3(1.0), k), 1.0);
+  }
+  float k = easeInOut((p - 0.5) * 2.0);
+  return vec4(mix(vec3(1.0), toAt(uv).rgb, k), 1.0);
+}
+`;
+
+const blurDissolve = `
+vec4 transition(vec2 uv) {
+  float p = easeInOut(uProgress);
+  float amt = sin(uProgress * PI) * 0.018;
+  return mix(blurFrom(uv, amt), blurTo(uv, amt), p);
+}
+`;
+
+const slideLeft = `
+vec4 transition(vec2 uv) {
+  float p = easeInOut(uProgress);
+  if (uv.x < 1.0 - p) return fromAt(uv + vec2(p, 0.0));
+  return toAt(uv - vec2(1.0 - p, 0.0));
+}
+`;
+
+const slideRight = `
+vec4 transition(vec2 uv) {
+  float p = easeInOut(uProgress);
+  if (uv.x > p) return fromAt(uv - vec2(p, 0.0));
+  return toAt(uv + vec2(1.0 - p, 0.0));
+}
+`;
+
+const slideDown = `
+vec4 transition(vec2 uv) {
+  float p = easeInOut(uProgress);
+  if (uv.y > p) return fromAt(uv - vec2(0.0, p));
+  return toAt(uv + vec2(0.0, 1.0 - p));
+}
+`;
+
+const zoomIn = `
+vec4 transition(vec2 uv) {
+  float p = easeInOut(uProgress);
+  vec2 c = uv - 0.5;
+  vec2 uvA = c / (1.0 + 0.35 * p) + 0.5;
+  vec2 uvB = c / mix(0.72, 1.0, p) + 0.5;
+  return mix(fromAt(uvA), toAt(uvB), p);
+}
+`;
+
+const zoomOut = `
+vec4 transition(vec2 uv) {
+  float p = easeInOut(uProgress);
+  vec2 c = uv - 0.5;
+  vec2 uvA = c / mix(1.0, 0.72, p) + 0.5;
+  vec2 uvB = c / mix(1.38, 1.0, p) + 0.5;
+  return mix(fromAt(uvA), toAt(uvB), p);
+}
+`;
+
+const wipeLeft = `
+vec4 transition(vec2 uv) {
+  float p = easeInOut(uProgress);
+  float edge = mix(-0.08, 1.08, p);
+  float mask = smoothstep(edge - 0.06, edge + 0.06, uv.x);
+  return mix(toAt(uv), fromAt(uv), mask);
+}
+`;
+
+const wipeRight = `
+vec4 transition(vec2 uv) {
+  float p = easeInOut(uProgress);
+  float edge = mix(1.08, -0.08, p);
+  float mask = smoothstep(edge + 0.06, edge - 0.06, uv.x);
+  return mix(toAt(uv), fromAt(uv), mask);
+}
+`;
 
 const slide = `
 vec4 transition(vec2 uv) {
@@ -376,6 +480,83 @@ vec4 transition(vec2 uv) {
 `;
 
 export const TRANSITIONS: TransitionDef[] = [
+  {
+    id: 'dissolve',
+    name: 'Dissolve',
+    category: 'dissolve',
+    description: 'Smooth classic cross-dissolve between two clips.',
+    fragment: dissolve,
+  },
+  {
+    id: 'dip-black',
+    name: 'Fade Black',
+    category: 'dissolve',
+    description: 'Fade smoothly down to black and back up.',
+    fragment: dipBlack,
+  },
+  {
+    id: 'dip-white',
+    name: 'Fade White',
+    category: 'dissolve',
+    description: 'Soft bright crossfade through white.',
+    fragment: dipWhite,
+  },
+  {
+    id: 'blur-dissolve',
+    name: 'Blur Dissolve',
+    category: 'dissolve',
+    description: 'Cross-dissolve with a soft cinematic defocus peak.',
+    fragment: blurDissolve,
+  },
+  {
+    id: 'slide-left',
+    name: 'Slide Left',
+    category: 'motion',
+    description: 'The incoming clip pushes smoothly in from the right.',
+    fragment: slideLeft,
+  },
+  {
+    id: 'slide-right',
+    name: 'Slide Right',
+    category: 'motion',
+    description: 'The incoming clip pushes smoothly in from the left.',
+    fragment: slideRight,
+  },
+  {
+    id: 'slide-down',
+    name: 'Slide Down',
+    category: 'motion',
+    description: 'The incoming clip slides smoothly down from the top.',
+    fragment: slideDown,
+  },
+  {
+    id: 'zoom-in',
+    name: 'Zoom In',
+    category: 'motion',
+    description: 'Smooth zoom-in transition diving into the next shot.',
+    fragment: zoomIn,
+  },
+  {
+    id: 'zoom-out',
+    name: 'Zoom Out',
+    category: 'motion',
+    description: 'Smooth pull-out zoom revealing the next shot.',
+    fragment: zoomOut,
+  },
+  {
+    id: 'wipe-left',
+    name: 'Wipe Left',
+    category: 'wipe',
+    description: 'Soft feathered wipe sweeping from left to right.',
+    fragment: wipeLeft,
+  },
+  {
+    id: 'wipe-right',
+    name: 'Wipe Right',
+    category: 'wipe',
+    description: 'Soft feathered wipe sweeping from right to left.',
+    fragment: wipeRight,
+  },
   {
     id: 'flash',
     name: 'Flash Cut',

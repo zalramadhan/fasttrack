@@ -1,4 +1,4 @@
-import { drawVideoScene } from "./render";
+import { drawVideoScene, type ClipTransform } from "./render";
 import { TransitionRenderer } from "./transition-renderer";
 import { getTransition } from "./transitions";
 import type { VideoFrame } from "./types";
@@ -7,6 +7,9 @@ export type CompositeInput = {
   from: HTMLVideoElement | null;
   to: HTMLVideoElement | null;
   videoFrame?: VideoFrame;
+  fromTransform?: ClipTransform;
+  toTransform?: ClipTransform;
+  time?: number;
   type: string;
   progress: number;
 };
@@ -67,8 +70,24 @@ export class TransitionCompositor {
       if (this.toCanvas.width !== Math.round(width)) this.toCanvas.width = Math.round(width);
       if (this.toCanvas.height !== Math.round(height)) this.toCanvas.height = Math.round(height);
 
-      drawVideoScene(this.fromCtx, input.from, width, height, input.videoFrame);
-      drawVideoScene(this.toCtx, input.to, width, height, input.videoFrame);
+      drawVideoScene(
+        this.fromCtx,
+        input.from,
+        width,
+        height,
+        input.videoFrame,
+        input.fromTransform,
+        input.time ?? 0,
+      );
+      drawVideoScene(
+        this.toCtx,
+        input.to,
+        width,
+        height,
+        input.videoFrame,
+        input.toTransform,
+        input.time ?? 0,
+      );
 
       this.renderer.render(this.fromCanvas, this.toCanvas, progress, 0.7);
       if (!this.webgl) return false;
@@ -93,11 +112,27 @@ export class TransitionCompositor {
     input: CompositeInput,
     progress: number,
   ) {
-    drawVideoScene(target, input.from, width, height, input.videoFrame);
+    drawVideoScene(
+      target,
+      input.from,
+      width,
+      height,
+      input.videoFrame,
+      input.fromTransform,
+      input.time ?? 0,
+    );
     if (!this.toCtx) return;
     if (this.toCanvas.width !== Math.round(width)) this.toCanvas.width = Math.round(width);
     if (this.toCanvas.height !== Math.round(height)) this.toCanvas.height = Math.round(height);
-    drawVideoScene(this.toCtx, input.to, width, height, input.videoFrame);
+    drawVideoScene(
+      this.toCtx,
+      input.to,
+      width,
+      height,
+      input.videoFrame,
+      input.toTransform,
+      input.time ?? 0,
+    );
     target.save();
     target.globalAlpha = progress;
     target.drawImage(this.toCanvas, 0, 0, width, height);

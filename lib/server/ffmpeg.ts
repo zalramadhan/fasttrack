@@ -6,6 +6,18 @@ export type AudioClip = {
   path: string;
   trimStart: number;
   duration: number;
+  volume?: number;
+  speed?: number;
+};
+
+export type SfxInputClip = {
+  path: string;
+  start: number;
+  trimStart: number;
+  duration: number;
+  volume: number;
+  fadeIn?: number;
+  fadeOut?: number;
 };
 
 export type ExportJobConfig = {
@@ -13,6 +25,7 @@ export type ExportJobConfig = {
   /** Effective overlap per boundary, length = clips.length - 1. */
   transitions?: number[];
   musicPath: string | null;
+  sfxClips?: SfxInputClip[];
   framesPath: string;
   outputPath: string;
   duration: number;
@@ -23,6 +36,8 @@ export type ExportJobConfig = {
   sourceVolume: number;
   musicVolume: number;
   musicOffset: number;
+  musicFadeIn?: number;
+  musicFadeOut?: number;
   bitrateMbps: number;
 };
 
@@ -102,13 +117,15 @@ export function buildArgs(config: ExportJobConfig) {
     const transitionOut = index < clips.length - 1 ? (transitions[index] ?? 0) : 0;
     if (index > 0) cursor = cursor + clips[index - 1].duration - transitionIn;
 
-    const useAudio = hasAudioStream(clip.path) && sourceVolume > 0.001;
+    const clipVolume = Math.max(0, Math.min(1, sourceVolume * (clip.volume ?? 1)));
+    const speed = Math.max(0.5, Math.min(2, clip.speed ?? 1));
+    const useAudio = hasAudioStream(clip.path) && clipVolume > 0.001;
     if (useAudio) {
       args.push(
         "-ss",
         String(clip.trimStart),
         "-t",
-        String(clip.duration),
+        String(clip.duration * speed),
         "-i",
         clip.path,
       );
@@ -123,12 +140,12 @@ export function buildArgs(config: ExportJobConfig) {
       );
     }
 
-    const chain = [
-      `[${inputIndex}:a]atrim=0:${clip.duration}`,
-      "asetpts=PTS-STARTPTS",
-      AUDIO_FORMAT,
-    ];
-    if (useAudio) chain.push(`volume=${sourceVolume}`);
+    const chain = [`[${inputIndex}:a]`];
+    if (useAudio && Math.abs(speed - 1) > 0.01) {
+      chain.push(`atempo=${speed.toFixed(3)}`);
+    }
+    chain.push(`atrim=0:${clip.duration}`, "asetpts=PTS-STARTPTS", AUDIO_FORMAT);
+    if (useAudio) chain.push(`volume=${clipVolume}`);
 
     if (hasTransitions) {
       // Crossfade the overlap so the cut does not jump in volume.
@@ -165,11 +182,70 @@ export function buildArgs(config: ExportJobConfig) {
 
   if (musicPath && musicVolume > 0.001) {
     args.push("-stream_loop", "-1", "-ss", String(musicOffset), "-i", musicPath);
+    const fadeIn = Math.max(0, Math.min(duration / 2, config.musicFadeIn ?? 0));
+    const fadeOut = Math.max(0, Math.min(duration / 2, config.musicFadeOut ?? 0));
+    const musicChain = [
+      `[${inputIndex}:a]atrim=0:${duration}`,
+      "asetpts=PTS-STARTPTS",
+      AUDIO_FORMAT,
+      `volume=${musicVolume}`,
+    ];
+    if (fadeIn > 0.05) {
+      musicChain.push(`afade=t=in:st=0:d=${fadeIn.toFixed(2)}:curve=tri`);
+    }
+    if (fadeOut > 0.05) {
+      musicChain.push(
+        `afade=t=out:st=${Math.max(0, duration - fadeOut).toFixed(2)}:d=${fadeOut.toFixed(2)}:curve=tri`,
+      );
+    }
+    filters.push(`${musicChain.join(",")}[music]`);
     filters.push(
-      `[${inputIndex}:a]atrim=0:${duration},asetpts=PTS-STARTPTS,${AUDIO_FORMAT},volume=${musicVolume}[music]`,
+      `${audioOut}[music]amix=inputs=2:duration=first:normalize=0[aoutMusic]`,
     );
+    audioOut = "[aoutMusic]";
+    inputIndex += 1;
+  }
+
+  const sfxLabels: string[] = [];
+  for (const sfx of config.sfxClips ?? []) {
+    if (sfx.volume <= 0.001 || sfx.duration < 0.05) continue;
+    if (!hasAudioStream(sfx.path)) continue;
+    args.push(
+      "-ss",
+      String(sfx.trimStart),
+      "-t",
+      String(sfx.duration),
+      "-i",
+      sfx.path,
+    );
+    const fadeIn = Math.max(0, Math.min(sfx.duration / 2, sfx.fadeIn ?? 0));
+    const fadeOut = Math.max(0, Math.min(sfx.duration / 2, sfx.fadeOut ?? 0));
+    const sfxChain = [
+      `[${inputIndex}:a]atrim=0:${sfx.duration}`,
+      "asetpts=PTS-STARTPTS",
+      AUDIO_FORMAT,
+      `volume=${Math.max(0, Math.min(1.5, sfx.volume)).toFixed(3)}`,
+    ];
+    if (fadeIn > 0.03) {
+      sfxChain.push(`afade=t=in:st=0:d=${fadeIn.toFixed(2)}:curve=tri`);
+    }
+    if (fadeOut > 0.03) {
+      sfxChain.push(
+        `afade=t=out:st=${Math.max(0, sfx.duration - fadeOut).toFixed(2)}:d=${fadeOut.toFixed(2)}:curve=tri`,
+      );
+    }
+    const delayMs = Math.max(0, Math.round(sfx.start * 1000));
+    if (delayMs > 0) {
+      sfxChain.push(`adelay=${delayMs}:all=1`);
+    }
+    const label = `[sfx${inputIndex}]`;
+    filters.push(`${sfxChain.join(",")}${label}`);
+    sfxLabels.push(label);
+    inputIndex += 1;
+  }
+  if (sfxLabels.length > 0) {
     filters.push(
-      `${audioOut}[music]amix=inputs=2:duration=first:normalize=0[aout]`,
+      `${audioOut}${sfxLabels.join("")}amix=inputs=${1 + sfxLabels.length}:duration=first:normalize=0[aout]`,
     );
     audioOut = "[aout]";
   }

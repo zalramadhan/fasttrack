@@ -1,7 +1,12 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  allowedDevOrigins: ["3000-agradowqg3gg53urm6g4qf2zoi.instabox.tech"],
+  output: "standalone",
+  allowedDevOrigins: [
+    "ais-dev-vmiavyz3vqz2yxbwhb7m75-385666121617.asia-east1.run.app",
+    "ais-pre-vmiavyz3vqz2yxbwhb7m75-385666121617.asia-east1.run.app",
+    "*.run.app",
+  ],
   experimental: {
     // proxy.ts clones request bodies; the default 10 MB cap truncated uploads.
     proxyClientMaxBodySize: "450mb",

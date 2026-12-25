@@ -1,7 +1,7 @@
 "use client";
 
 import { formatTime } from "@/lib/format";
-import { DownloadIcon, PlusIcon, ShopeeIcon, SpinnerIcon } from "./icons";
+import { CameraIcon, DownloadIcon, PlusIcon, ShopeeIcon, SpinnerIcon } from "./icons";
 import { Divider, EmptyHint, FieldGroup, Panel, Segmented } from "./ui";
 import { useI18n } from "@/lib/i18n";
 
@@ -25,6 +25,11 @@ type Props = {
   layerCount: number;
   clipCount: number;
   resolution: 360 | 720 | 1080;
+  fps?: 30 | 60;
+  onFps?: (value: 30 | 60) => void;
+  fileName?: string;
+  onFileName?: (value: string) => void;
+  onCaptureCover?: () => void;
   isPaid: boolean;
   onResolution: (value: 360 | 720 | 1080) => void;
   quality: "standard" | "high";
@@ -33,7 +38,6 @@ type Props = {
   onExport: () => void;
   onCancel: () => void;
   onAddVideo: () => void;
-  emailVerified: boolean;
   shopeeUrl: string;
   shopeeUnlocked: boolean;
   shopeeChecking: boolean;
@@ -49,6 +53,11 @@ export default function ExportPanel({
   layerCount,
   clipCount,
   resolution,
+  fps = 30,
+  onFps,
+  fileName = "",
+  onFileName,
+  onCaptureCover,
   isPaid,
   onResolution,
   quality,
@@ -57,7 +66,6 @@ export default function ExportPanel({
   onExport,
   onCancel,
   onAddVideo,
-  emailVerified,
   shopeeUrl,
   shopeeUnlocked,
   shopeeChecking,
@@ -76,8 +84,9 @@ export default function ExportPanel({
         : frameProgress * 0.45;
 
   const busy = state.running;
-  const shopeeRequired = !isPaid && !shopeeUnlocked;
-  const canExport = ready && emailVerified && !shopeeRequired;
+  const hasShopeeLink = Boolean(shopeeUrl.trim());
+  const shopeeRequired = !isPaid && hasShopeeLink && !shopeeUnlocked;
+  const canExport = ready && !shopeeRequired;
   const unlockControl = (
     <>
       {shopeeUrl ? (
@@ -124,7 +133,7 @@ export default function ExportPanel({
             : t("export.stageWorking");
 
   return (
-    <Panel title={t("export.title")}>
+    <Panel flat title={t("export.title")}>
       <div className="space-y-3">
         <FieldGroup label={t("export.resolution")}>
           {isPaid ? (
@@ -196,11 +205,41 @@ export default function ExportPanel({
           </div>
         )}
 
+        {onFileName && (
+          <FieldGroup label="File name">
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                value={fileName}
+                onChange={(e) => onFileName(e.target.value)}
+                disabled={busy}
+                maxLength={64}
+                placeholder="fasttrack-video"
+                className="input flex-1 text-[12px]"
+              />
+              <span className="font-mono text-[11px] text-muted">.mp4</span>
+            </div>
+          </FieldGroup>
+        )}
+
+        {onFps && (
+          <FieldGroup label="Frame rate">
+            <Segmented<"30" | "60">
+              value={String(fps) as "30" | "60"}
+              onChange={(v) => onFps(Number(v) as 30 | 60)}
+              options={[
+                { value: "30", label: "30 fps" },
+                { value: "60", label: "60 fps" },
+              ]}
+            />
+          </FieldGroup>
+        )}
+
         <div className="rounded-[10px] border border-line bg-paper/60 px-3 py-2.5">
           <dl className="space-y-1.5 text-[11.5px]">
             <SummaryRow label={t("export.ratioRes")} value={`${width}×${height}`} />
             <SummaryRow label={t("export.duration")} value={formatTime(duration, true)} />
-            <SummaryRow label={t("export.fps")} value="30 fps" />
+            <SummaryRow label={t("export.fps")} value={`${fps} fps`} />
             <SummaryRow
               label={t("export.video")}
               value={t("export.clips", { count: clipCount })}
@@ -214,10 +253,6 @@ export default function ExportPanel({
         </div>
 
         {!ready && <EmptyHint>{t("export.empty")}</EmptyHint>}
-
-        {!emailVerified && (
-          <p className="alert">{t("export.emailLocked")}</p>
-        )}
 
         {state.stage === "error" && (
           <p className="alert">{state.error}</p>
@@ -278,6 +313,17 @@ export default function ExportPanel({
               <DownloadIcon className="h-4 w-4" />
             )}
             {t("export.button", { rate: String(bitrate) })}
+          </button>
+        )}
+
+        {onCaptureCover && (
+          <button
+            type="button"
+            onClick={onCaptureCover}
+            disabled={!ready || busy}
+            className="btn w-full"
+          >
+            <CameraIcon className="h-3.5 w-3.5" /> Save current frame as PNG cover
           </button>
         )}
 

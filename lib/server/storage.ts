@@ -1,13 +1,5 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import {
-  deleteRemoteAsset,
-  persistAssetMeta,
-  readRemoteUsage,
-  removeRemoteUsage,
-  restoreAssetFile,
-  restoreAssetMeta,
-} from "./media-storage";
 
 export const TMP_ROOT = path.join(process.cwd(), ".tmp");
 export const UPLOADS_DIR = path.join(TMP_ROOT, "uploads");
@@ -30,7 +22,6 @@ export type AssetMeta = {
   size: number;
   createdAt: number;
   ownerId?: string;
-  pinnedBy?: string;
 };
 
 export const VIDEO_TYPES: Record<string, string> = {
@@ -91,23 +82,12 @@ export async function readAsset(id: string): Promise<AssetMeta | null> {
     const raw = await fs.readFile(path.join(assetDir(id), "meta.json"), "utf8");
     return JSON.parse(raw) as AssetMeta;
   } catch {
-    const remote = await restoreAssetMeta(id);
-    if (!remote) return null;
-    await ensureDir(assetDir(id));
-    await writeJson(path.join(assetDir(id), "meta.json"), remote);
-    return remote;
+    return null;
   }
 }
 
 export async function assetFilePath(meta: AssetMeta) {
-  const target = path.join(assetDir(meta.id), `file.${meta.ext}`);
-  try {
-    await fs.access(target);
-    return target;
-  } catch {
-    await restoreAssetFile(meta, target);
-    return target;
-  }
+  return path.join(assetDir(meta.id), `file.${meta.ext}`);
 }
 
 export async function writeJson(file: string, value: unknown) {
@@ -122,34 +102,6 @@ export async function readJson<T>(file: string): Promise<T | null> {
   }
 }
 
-export async function pinAsset(id: string, userId: string) {
-  const meta = await readAsset(id);
-  if (!meta) return null;
-  if (meta.ownerId && meta.ownerId !== userId) return null;
-  if (meta.pinnedBy && meta.pinnedBy !== userId) return null;
-  const next: AssetMeta = { ...meta, ownerId: meta.ownerId ?? userId, pinnedBy: userId };
-  await writeJson(path.join(assetDir(id), "meta.json"), next);
-  try {
-    await persistAssetMeta(next);
-  } catch (error) {
-    console.error("Gagal menyimpan status media ke storage:", error);
-    return null;
-  }
-  return next;
-}
-
-export async function unpinAsset(id: string, userId: string) {
-  const meta = await readAsset(id);
-  if (!meta || meta.pinnedBy !== userId) return;
-  const next: AssetMeta = { ...meta };
-  delete next.pinnedBy;
-  await writeJson(path.join(assetDir(id), "meta.json"), next);
-  await persistAssetMeta(next).catch((error) => {
-    console.error("Gagal memperbarui metadata media di storage:", error);
-  });
-}
-
-/** Opportunistic cleanup so .tmp does not grow unbounded. */
 async function directorySize(dir: string): Promise<{ bytes: number; files: number }> {
   try {
     const entries = await fs.readdir(dir, { withFileTypes: true });
@@ -177,9 +129,7 @@ async function directorySize(dir: string): Promise<{ bytes: number; files: numbe
   }
 }
 
-export async function userUploadBytes(userId: string) {
-  const remote = await readRemoteUsage(userId);
-  if (remote) return remote.bytes;
+export async function userUploadBytes(ownerId: string) {
   try {
     const entries = await fs.readdir(UPLOADS_DIR, { withFileTypes: true });
     let bytes = 0;
@@ -187,7 +137,7 @@ export async function userUploadBytes(userId: string) {
       if (!entry.isDirectory()) continue;
       const target = path.join(UPLOADS_DIR, entry.name);
       const meta = await readJson<AssetMeta>(path.join(target, "meta.json"));
-      if (meta?.ownerId !== userId) continue;
+      if (meta?.ownerId !== ownerId) continue;
       bytes += (await directorySize(target)).bytes;
     }
     return bytes;
@@ -210,6 +160,7 @@ export async function storageUsage() {
   };
 }
 
+/** Opportunistic cleanup so local .tmp does not grow unbounded. */
 export async function cleanupOld(dir: string, maxAgeMs = 6 * 60 * 60 * 1000) {
   try {
     const entries = await fs.readdir(dir, { withFileTypes: true });
@@ -218,23 +169,8 @@ export async function cleanupOld(dir: string, maxAgeMs = 6 * 60 * 60 * 1000) {
       entries.map(async (entry) => {
         if (!entry.isDirectory()) return;
         const target = path.join(dir, entry.name);
-        let meta: AssetMeta | null = null;
-        if (dir === UPLOADS_DIR) {
-          meta = await readJson<AssetMeta>(path.join(target, "meta.json"));
-          if (meta?.pinnedBy) return;
-        }
         const stat = await fs.stat(target).catch(() => null);
         if (stat && now - stat.mtimeMs > maxAgeMs) {
-          if (meta) {
-            const deleted = await deleteRemoteAsset(meta);
-            if (!deleted) {
-              console.error("[cleanup] gagal menghapus media remote", meta.id);
-              return;
-            }
-            await removeRemoteUsage(meta).catch((error) => {
-              console.error("[cleanup] gagal memperbarui kuota media", error);
-            });
-          }
           await fs.rm(target, { recursive: true, force: true }).catch(() => {});
         }
       }),
