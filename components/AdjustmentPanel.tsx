@@ -10,6 +10,7 @@ import {
   sortAdjustmentKeyframes,
   type AdjustmentKeyframe,
   type AdjustmentLayer,
+  type BezierCurve,
   type ColorGrade,
   type KeyframeEasing,
   type RadialBlurMode,
@@ -25,6 +26,7 @@ import {
 } from "./icons";
 import { ColorField, Panel, SliderField } from "./ui";
 import { EasingSelectCompact } from "./EasingPicker";
+import EasingGraphEditor from "./EasingGraphEditor";
 import MotionPresetPicker from "./MotionPresetPicker";
 import { buildAdjustmentMotionKeyframes } from "@/lib/motion-presets";
 import { PosterizeFpsControl } from "./EffectsLibraryPanel";
@@ -143,9 +145,9 @@ export default function AdjustmentPanel({
     });
   }
 
-  function updateKeyframeEasing(kfId: string, easing: KeyframeEasing) {
+  function updateKeyframeEasing(kfId: string, easing: KeyframeEasing, bezier?: BezierCurve) {
     onChange(layer.id, {
-      keyframes: sortedKfs.map((k) => (k.id === kfId ? { ...k, easing } : k)),
+      keyframes: sortedKfs.map((k) => (k.id === kfId ? { ...k, easing, bezier } : k)),
     });
   }
 
@@ -623,13 +625,30 @@ export default function AdjustmentPanel({
                         <div className="w-[116px] shrink-0">
                           <EasingSelectCompact
                             value={kf.easing ?? "ease-in-out"}
-                            onChange={(easing) => updateKeyframeEasing(kf.id, easing)}
+                            bezier={kf.bezier}
+                            onChange={(easing, bezier) => updateKeyframeEasing(kf.id, easing, bezier)}
                           />
                         </div>
                       </div>
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {activeKf && (
+              <div className="border-t border-line pt-2.5">
+                <EasingGraphEditor
+                  easing={activeKf.easing ?? "ease-in-out"}
+                  bezier={activeKf.bezier}
+                  segmentLabel={formatTime(activeKf.time, true)}
+                  onChange={(easing, bezier) => updateKeyframeEasing(activeKf.id, easing, bezier)}
+                  onApplyAll={(easing, bezier) =>
+                    onChange(layer.id, {
+                      keyframes: sortedKfs.map((k) => ({ ...k, easing, bezier })),
+                    })
+                  }
+                />
               </div>
             )}
 

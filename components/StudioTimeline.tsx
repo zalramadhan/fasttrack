@@ -455,7 +455,11 @@ export default function StudioTimeline({
   const assetSignature = useMemo(
     () =>
       Array.from(
-        new Map(clips.filter((c) => !c.nestedId).map((c) => [c.asset.id, c.asset])).values(),
+        new Map(
+          clips
+            .filter((c) => !c.nestedId && c.asset.kind !== "image")
+            .map((c) => [c.asset.id, c.asset]),
+        ).values(),
       )
         .map((a) => `${a.id}:${a.url}`)
         .join("|"),
@@ -466,7 +470,11 @@ export default function StudioTimeline({
     if (!clips.length) return;
     let cancelled = false;
     const uniqueAssets = Array.from(
-      new Map(clips.filter((c) => !c.nestedId).map((c) => [c.asset.id, c.asset])).values(),
+      new Map(
+        clips
+          .filter((c) => !c.nestedId && c.asset.kind !== "image")
+          .map((c) => [c.asset.id, c.asset]),
+      ).values(),
     );
 
     for (const asset of uniqueAssets) {
@@ -2183,7 +2191,23 @@ export default function StudioTimeline({
                                     : "border-line-strong/80 bg-surface hover:border-accent/60"
                           }`}
                         >
-                          {frames && frames.length > 0 ? (
+                          {clip.asset.kind === "image" && !isNested ? (
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 flex overflow-hidden"
+                            >
+                              <img
+                                src={clip.asset.url}
+                                alt=""
+                                draggable={false}
+                                className="h-full w-full object-cover opacity-85"
+                              />
+                              <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/10 to-black/60" />
+                              <span className="absolute right-1.5 top-1 rounded bg-black/55 px-1 py-0.5 font-mono text-[8px] font-semibold uppercase tracking-wider text-white/90">
+                                IMG
+                              </span>
+                            </div>
+                          ) : frames && frames.length > 0 ? (
                             <div
                               aria-hidden="true"
                               className="pointer-events-none absolute inset-0 flex overflow-hidden"

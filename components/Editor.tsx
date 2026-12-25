@@ -16,7 +16,7 @@ import EffectsLibraryPanel, { type EffectTargetKind } from "./EffectsLibraryPane
 import { Sparkles } from "lucide-react";
 import { clamp, formatTime, uid } from "@/lib/format";
 import { ensureFont } from "@/lib/fonts";
-import { probeVideo, uploadMedia } from "@/lib/media";
+import { probeImage, probeVideo, uploadMedia } from "@/lib/media";
 import { exportVideo } from "@/lib/export-client";
 import { CARD_TEMPLATES, type CardTemplate } from "@/lib/presets";
 import {
@@ -24,6 +24,7 @@ import {
   clipLength,
   clipSpeed,
   createDefaultAdjustmentLayer,
+  DEFAULT_IMAGE_CLIP_DURATION,
   DEFAULT_TRACKS,
   DEFAULT_TRANSITION,
   DEFAULT_VIDEO_FRAME,
@@ -2545,15 +2546,27 @@ export default function Editor({
       setSourceBusy(true);
       setError(null);
       try {
-        const meta = await probeVideo(asset.url);
-        const duration = Number.isFinite(meta.duration) ? meta.duration : 0;
+        let duration = 0;
+        let width: number | undefined;
+        let height: number | undefined;
+        if (asset.kind === "image") {
+          const meta = await probeImage(asset.url);
+          duration = DEFAULT_IMAGE_CLIP_DURATION;
+          width = meta.width;
+          height = meta.height;
+        } else {
+          const meta = await probeVideo(asset.url);
+          duration = Number.isFinite(meta.duration) ? meta.duration : 0;
+          width = meta.width;
+          height = meta.height;
+        }
         if (!duration) throw new Error(t("editor.durationUnreadable"));
 
         const full: MediaAsset = {
           ...asset,
           duration,
-          width: meta.width,
-          height: meta.height,
+          width,
+          height,
         };
         const latestClips = clipsRef.current;
         if (latestClips.length >= MAX_CLIPS) {
@@ -2609,7 +2622,8 @@ export default function Editor({
       setError(null);
       try {
         for (const file of Array.from(files)) {
-          const asset = await uploadMedia(file, "video");
+          const isImg = file.type.startsWith("image/");
+          const asset = await uploadMedia(file, isImg ? "image" : "video");
           await handleAddSource(asset);
         }
       } catch (err) {
@@ -3902,12 +3916,12 @@ export default function Editor({
 
   return (
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-paper text-ink">
-      {/* Hidden multi-file upload input for instant empty-stage Upload Video */}
+      {/* Hidden multi-file upload input for instant empty-stage Upload Video / Image */}
       <input
         ref={quickUploadInputRef}
         type="file"
         multiple
-        accept="video/*"
+        accept="video/*,image/*"
         hidden
         onChange={(event) => {
           void handleQuickUploadFiles(event.target.files);

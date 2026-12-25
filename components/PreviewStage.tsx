@@ -4,14 +4,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   drawFrame,
   ensureOverlayImage,
+  getCachedOverlayImage,
   getOverlaySelectionBox,
   getTextSelectionBox,
   hitTestLayers,
   hitTestOverlays,
   type ClipTransform,
+  type DrawableMedia,
   type ExtraVideoEntry,
   type SelectionBox,
 } from "@/lib/render";
+import { clearMotionBlurTrails } from "@/lib/effects";
 import { TransitionCompositor } from "@/lib/transition-compositor";
 import { clamp, formatTime } from "@/lib/format";
 import {
@@ -492,11 +495,18 @@ export default function PreviewStage(props: Props) {
       const canvas = canvasRef.current;
       const items = timelineRef.current;
       const info = latest.current;
-      let video: HTMLVideoElement | null = null;
+      const isDrawableReady = (m: DrawableMedia | null): m is DrawableMedia => {
+        if (!m) return false;
+        if (typeof HTMLImageElement !== "undefined" && m instanceof HTMLImageElement) {
+          return m.complete && m.naturalWidth > 0;
+        }
+        return (m as HTMLVideoElement).readyState >= 2;
+      };
+      let video: DrawableMedia | null = null;
       let videoTransform: ClipTransform | undefined;
       let globalTime = 0;
       let transition: ReturnType<typeof transitionAt> = null;
-      let incoming: HTMLVideoElement | null = null;
+      let incoming: DrawableMedia | null = null;
       let incomingTransform: ClipTransform | undefined;
       let activeTransType: string | null = null;
       let activeTransProgress = 0;
@@ -514,6 +524,7 @@ export default function PreviewStage(props: Props) {
         let item = items[index];
         let nest = item.clip.nestedId ? info.nestedSequences[item.clip.nestedId] : null;
         const isNested = Boolean(nest && nest.clips.length);
+        const isImage = !isNested && item.clip.asset.kind === "image";
 
         if (isNested && nest) {
           if (info.playing) {
@@ -534,14 +545,65 @@ export default function PreviewStage(props: Props) {
             }
           }
           globalTime = clamp(virtualTimeRef.current, 0, Math.max(0, info.totalDuration));
+        } else if (isImage) {
+          if (info.playing) {
+            virtualTimeRef.current += dt;
+            if (virtualTimeRef.current >= item.end - 0.01) {
+              if (index + 1 < items.length) {
+                const nextItem = items[index + 1];
+                activeIndexRef.current = index + 1;
+                index = index + 1;
+                item = nextItem;
+                nest = item.clip.nestedId ? info.nestedSequences[item.clip.nestedId] : null;
+                if (!nest && item.clip.asset.kind !== "image") {
+                  const nextVideo = videoRefs.current.get(item.clip.key) ?? null;
+                  if (nextVideo) {
+                    if (nextItem.transitionIn <= 0.001) nextVideo.currentTime = nextItem.clip.trimStart;
+                    nextVideo.playbackRate = clipSpeed(nextItem.clip);
+                    nextVideo.volume = info.muted
+                      ? 0
+                      : clamp(info.sourceVolume * clipEffectiveVolume(nextItem.clip), 0, 1);
+                    if (nextVideo.paused) void nextVideo.play().catch(() => info.onPlaying(false));
+                  }
+                }
+              } else {
+                activeIndexRef.current = 0;
+                index = 0;
+                item = items[0];
+                virtualTimeRef.current = 0;
+                nest = item.clip.nestedId ? info.nestedSequences[item.clip.nestedId] : null;
+                if (!nest && item.clip.asset.kind !== "image") {
+                  const firstVideo = videoRefs.current.get(item.clip.key) ?? null;
+                  if (firstVideo) {
+                    firstVideo.currentTime = item.clip.trimStart;
+                    firstVideo.playbackRate = clipSpeed(item.clip);
+                    firstVideo.volume = info.muted
+                      ? 0
+                      : clamp(info.sourceVolume * clipEffectiveVolume(item.clip), 0, 1);
+                    void firstVideo.play().catch(() => info.onPlaying(false));
+                  }
+                }
+              }
+            }
+          }
+          globalTime = clamp(virtualTimeRef.current, 0, Math.max(0, info.totalDuration));
+          if (item.clip.asset.kind === "image" && !nest) {
+            video = getCachedOverlayImage(item.clip.asset.url);
+          } else if (!nest) {
+            video = videoRefs.current.get(item.clip.key) ?? null;
+          }
         } else {
-          video = videoRefs.current.get(item.clip.key) ?? null;
+          const activeVideoEl = videoRefs.current.get(item.clip.key) ?? null;
+          video = activeVideoEl;
           videoTransform = clipTransformOf(item.clip);
-          if (video && info.playing && video.currentTime >= item.clip.trimEnd - 0.02) {
-            video.pause();
+          if (activeVideoEl && info.playing && activeVideoEl.currentTime >= item.clip.trimEnd - 0.02) {
+            activeVideoEl.pause();
             if (index + 1 < items.length) {
               const nextItem = items[index + 1];
-              const nextVideo = videoRefs.current.get(nextItem.clip.key) ?? null;
+              const nextVideo =
+                nextItem.clip.asset.kind === "image"
+                  ? null
+                  : (videoRefs.current.get(nextItem.clip.key) ?? null);
               activeIndexRef.current = index + 1;
               index = index + 1;
               item = nextItem;
@@ -550,6 +612,9 @@ export default function PreviewStage(props: Props) {
               nest = item.clip.nestedId ? info.nestedSequences[item.clip.nestedId] : null;
               if (nest && nest.clips.length) {
                 virtualTimeRef.current = item.offset;
+              } else if (item.clip.asset.kind === "image") {
+                virtualTimeRef.current = item.offset;
+                video = getCachedOverlayImage(item.clip.asset.url);
               } else if (nextVideo) {
                 if (nextItem.transitionIn <= 0.001) {
                   nextVideo.currentTime = nextItem.clip.trimStart;
@@ -568,16 +633,20 @@ export default function PreviewStage(props: Props) {
               if (nest && nest.clips.length) {
                 virtualTimeRef.current = 0;
                 video = null;
+              } else if (item.clip.asset.kind === "image") {
+                virtualTimeRef.current = 0;
+                video = getCachedOverlayImage(item.clip.asset.url);
               } else {
-                video = videoRefs.current.get(item.clip.key) ?? null;
+                const firstVideo = videoRefs.current.get(item.clip.key) ?? null;
+                video = firstVideo;
                 videoTransform = clipTransformOf(item.clip);
-                if (video) {
-                  video.currentTime = item.clip.trimStart;
-                  video.playbackRate = clipSpeed(item.clip);
-                  video.volume = info.muted
+                if (firstVideo) {
+                  firstVideo.currentTime = item.clip.trimStart;
+                  firstVideo.playbackRate = clipSpeed(item.clip);
+                  firstVideo.volume = info.muted
                     ? 0
                     : clamp(info.sourceVolume * clipEffectiveVolume(item.clip), 0, 1);
-                  void video.play().catch(() => info.onPlaying(false));
+                  void firstVideo.play().catch(() => info.onPlaying(false));
                 }
               }
             }
@@ -585,7 +654,10 @@ export default function PreviewStage(props: Props) {
 
           if (nest && nest.clips.length) {
             globalTime = clamp(virtualTimeRef.current, 0, Math.max(0, info.totalDuration));
-          } else if (video) {
+          } else if (item.clip.asset.kind === "image") {
+            globalTime = clamp(virtualTimeRef.current, 0, Math.max(0, info.totalDuration));
+            video = getCachedOverlayImage(item.clip.asset.url);
+          } else if (video && video instanceof HTMLVideoElement) {
             const spd = clipSpeed(item.clip);
             if (Math.abs(video.playbackRate - spd) > 0.01) video.playbackRate = spd;
             globalTime =
@@ -603,10 +675,10 @@ export default function PreviewStage(props: Props) {
           targetItem: (typeof items)[number],
           atGlobalTime: number,
         ): {
-          el: HTMLVideoElement | null;
+          el: DrawableMedia | null;
           tr: ClipTransform | undefined;
           innerTrans?: {
-            toEl: HTMLVideoElement | null;
+            toEl: DrawableMedia | null;
             toTr: ClipTransform | undefined;
             type: string;
             progress: number;
@@ -699,6 +771,9 @@ export default function PreviewStage(props: Props) {
               tr: clipTransformOf(resolved.item.clip) ?? clipTransformOf(targetItem.clip),
             };
           }
+          if (targetItem.clip.asset.kind === "image") {
+            return { el: getCachedOverlayImage(targetItem.clip.asset.url), tr: clipTransformOf(targetItem.clip) };
+          }
           keepActiveKeys.add(targetItem.clip.key);
           return { el: videoRefs.current.get(targetItem.clip.key) ?? null, tr: clipTransformOf(targetItem.clip) };
         };
@@ -780,7 +855,7 @@ export default function PreviewStage(props: Props) {
           incomingTransform = toResolved.tr;
           activeTransType = transition.to.clip.transition.type;
           activeTransProgress = transition.progress;
-          if (incoming && !transition.to.clip.nestedId) {
+          if (incoming && incoming instanceof HTMLVideoElement && !transition.to.clip.nestedId) {
             const incomingSpeed = clipSpeed(transition.to.clip);
             if (Math.abs(incoming.playbackRate - incomingSpeed) > 0.01) {
               incoming.playbackRate = incomingSpeed;
@@ -805,7 +880,7 @@ export default function PreviewStage(props: Props) {
               incoming.currentTime = expected;
             }
           }
-          if (video && info.playing && !item.clip.nestedId) {
+          if (video && video instanceof HTMLVideoElement && info.playing && !item.clip.nestedId) {
             video.volume = info.muted
               ? 0
               : clamp(
@@ -856,8 +931,8 @@ export default function PreviewStage(props: Props) {
       if (canvas) {
         const ctx = canvas.getContext("2d");
         if (ctx) {
-          const fromReady = video && video.readyState >= 2 ? video : null;
-          const toReady = incoming && incoming.readyState >= 2 ? incoming : null;
+          const fromReady = isDrawableReady(video) ? video : null;
+          const toReady = isDrawableReady(incoming) ? incoming : null;
 
           drawFrame(ctx, {
             width: canvas.width,
@@ -1008,6 +1083,7 @@ export default function PreviewStage(props: Props) {
       const item = items[index];
       activeIndexRef.current = index;
       virtualTimeRef.current = t;
+      clearMotionBlurTrails();
 
       const transition = transitionAt(items, t);
       videoRefs.current.forEach((video, key) => {
@@ -1111,21 +1187,38 @@ export default function PreviewStage(props: Props) {
         const index = timelineIndexAt(items, tNow);
         const item = items[index];
         const nest = item.clip.nestedId ? latest.current.nestedSequences[item.clip.nestedId] : null;
-        let video: HTMLVideoElement | null = videoRefs.current.get(item.clip.key) ?? null;
+        const isDrawableCapReady = (m: DrawableMedia | null): m is DrawableMedia => {
+          if (!m) return false;
+          if (typeof HTMLImageElement !== "undefined" && m instanceof HTMLImageElement) {
+            return m.complete && m.naturalWidth > 0;
+          }
+          return (m as HTMLVideoElement).readyState >= 2;
+        };
+        let video: DrawableMedia | null =
+          item.clip.asset.kind === "image"
+            ? getCachedOverlayImage(item.clip.asset.url)
+            : (videoRefs.current.get(item.clip.key) ?? null);
         let fromTr = clipTransformOf(item.clip);
         if (nest && nest.clips.length) {
           const nestedLocal =
             item.clip.trimStart + clamp(tNow - item.offset, 0, Math.max(0, item.length)) * clipSpeed(item.clip);
           const resolved = resolveNestedClipAt(nest, nestedLocal);
           if (resolved) {
-            video = videoRefs.current.get(`${item.clip.key}::${resolved.item.clip.key}`) ?? null;
+            video =
+              resolved.item.clip.asset.kind === "image"
+                ? getCachedOverlayImage(resolved.item.clip.asset.url)
+                : (videoRefs.current.get(`${item.clip.key}::${resolved.item.clip.key}`) ?? null);
             fromTr = clipTransformOf(resolved.item.clip) ?? fromTr;
           }
         }
-        const fromReady = video && video.readyState >= 2 ? video : null;
+        const fromReady = isDrawableCapReady(video) ? video : null;
         const transition = transitionAt(items, tNow);
-        const incoming = transition ? (videoRefs.current.get(transition.to.clip.key) ?? null) : null;
-        const toReady = incoming && incoming.readyState >= 2 ? incoming : null;
+        const incoming: DrawableMedia | null = transition
+          ? transition.to.clip.asset.kind === "image"
+            ? getCachedOverlayImage(transition.to.clip.asset.url)
+            : (videoRefs.current.get(transition.to.clip.key) ?? null)
+          : null;
+        const toReady = isDrawableCapReady(incoming) ? incoming : null;
 
         const clipLocalT = clamp(tNow - item.offset, 0, Math.max(0, item.length));
         if (!nest || !nest.clips.length) {
@@ -1510,7 +1603,9 @@ export default function PreviewStage(props: Props) {
             {t("preview.proxyFallback")}
           </div>
         )}
-        {videoSlots.map((slot, index) => (
+        {videoSlots
+          .filter((slot) => slot.clip.asset.kind !== "image")
+          .map((slot, index) => (
           <video
             key={slot.refKey}
             ref={(element) => {

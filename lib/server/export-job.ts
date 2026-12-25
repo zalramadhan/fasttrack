@@ -91,16 +91,16 @@ export async function createExportJob(input: {
     const source = await readAsset(clip.sourceId);
     if (
       !source ||
-      source.kind !== "video" ||
+      (source.kind !== "video" && source.kind !== "image") ||
       (source.ownerId && source.ownerId !== input.ownerId)
     ) {
-      throw new Error("Salah satu video sumber tidak ditemukan, upload ulang.");
+      throw new Error("Salah satu media sumber tidak ditemukan, upload ulang.");
     }
     const duration = Math.min(180, Number(clip.duration));
     if (!Number.isFinite(duration) || duration < 0.1) {
       throw new Error("Durasi klip tidak valid.");
     }
-    const rawVol = clip.volume === undefined ? 1 : Number(clip.volume);
+    const rawVol = source.kind === "image" ? 0 : clip.volume === undefined ? 1 : Number(clip.volume);
     const rawSpeed = clip.speed === undefined ? 1 : Number(clip.speed);
     clips.push({
       sourceId: clip.sourceId,
@@ -266,7 +266,7 @@ export async function startEncoding(id: string) {
       path: clipPath,
       trimStart: clip.trimStart,
       duration: clip.duration,
-      volume: clip.volume ?? 1,
+      volume: asset.kind === "image" ? 0 : (clip.volume ?? 1),
       speed: clip.speed ?? 1,
     });
   }

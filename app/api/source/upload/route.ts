@@ -16,6 +16,7 @@ import {
 } from "@/lib/server/rate-limit";
 import {
   AUDIO_TYPES,
+  IMAGE_TYPES,
   UPLOADS_DIR,
   VIDEO_TYPES,
   assetDir,
@@ -32,6 +33,7 @@ export const dynamic = "force-dynamic";
 
 const MAX_VIDEO = 400 * 1024 * 1024;
 const MAX_AUDIO = 40 * 1024 * 1024;
+const MAX_IMAGE = 25 * 1024 * 1024;
 
 export async function POST(req: Request) {
   const { guestId, isNew } = getOrCreateGuestSession(req);
@@ -52,15 +54,17 @@ export async function POST(req: Request) {
     if (!(file instanceof File)) {
       return NextResponse.json({ error: "File tidak ditemukan." }, { status: 400 });
     }
-    if (kind !== "video" && kind !== "audio") {
+    if (kind !== "video" && kind !== "audio" && kind !== "image") {
       return NextResponse.json({ error: "Jenis file tidak valid." }, { status: 400 });
     }
 
-    const typeMap = kind === "video" ? VIDEO_TYPES : AUDIO_TYPES;
+    const typeMap = kind === "video" ? VIDEO_TYPES : kind === "image" ? IMAGE_TYPES : AUDIO_TYPES;
     let ext = typeMap[file.type];
     if (!ext) {
       const fromName = path.extname(file.name).slice(1).toLowerCase();
-      if (typeMap[Object.keys(typeMap).find((key) => key.endsWith(`/${fromName}`)) ?? ""]) {
+      if (fromName === "jpeg" && kind === "image") {
+        ext = "jpg";
+      } else if (typeMap[Object.keys(typeMap).find((key) => key.endsWith(`/${fromName}`)) ?? ""]) {
         ext = fromName;
       }
     }
@@ -70,13 +74,15 @@ export async function POST(req: Request) {
           error:
             kind === "video"
               ? "Format video tidak didukung. Pakai MP4, MOV, WEBM, M4V, atau MKV."
-              : "Format audio tidak didukung. Pakai MP3, WAV, M4A, AAC, OGG, atau FLAC.",
+              : kind === "image"
+                ? "Format gambar tidak didukung. Pakai PNG, JPG, WEBP, GIF, atau SVG."
+                : "Format audio tidak didukung. Pakai MP3, WAV, M4A, AAC, OGG, atau FLAC.",
         },
         { status: 415 },
       );
     }
 
-    const limit = kind === "video" ? MAX_VIDEO : MAX_AUDIO;
+    const limit = kind === "video" ? MAX_VIDEO : kind === "image" ? MAX_IMAGE : MAX_AUDIO;
     if (file.size > limit) {
       return NextResponse.json(
         { error: `Ukuran file maksimal ${Math.round(limit / 1024 / 1024)} MB.` },
@@ -110,7 +116,9 @@ export async function POST(req: Request) {
       id,
       kind,
       name: file.name || `file.${ext}`,
-      mime: file.type || (kind === "video" ? "video/mp4" : "audio/mpeg"),
+      mime:
+        file.type ||
+        (kind === "video" ? "video/mp4" : kind === "image" ? "image/png" : "audio/mpeg"),
       ext,
       size: file.size,
       createdAt: Date.now(),

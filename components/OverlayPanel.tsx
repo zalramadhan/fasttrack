@@ -31,7 +31,7 @@ import {
 } from "./icons";
 import { Divider, EmptyHint, Field, FieldGroup, Panel, SliderField } from "./ui";
 import BlurKeyframeControl from "./BlurKeyframeControl";
-import EasingPicker from "./EasingPicker";
+import EasingGraphEditor from "./EasingGraphEditor";
 import MotionPresetPicker from "./MotionPresetPicker";
 import { buildMotionKeyframes } from "@/lib/motion-presets";
 import { PosterizeFpsControl } from "./EffectsLibraryPanel";
@@ -336,7 +336,9 @@ function OverlayControls({
   );
 
   function upsertKf(
-    patch: Partial<Pick<TextKeyframe, "x" | "y" | "scale" | "opacity" | "rotation" | "easing">>,
+    patch: Partial<
+      Pick<TextKeyframe, "x" | "y" | "scale" | "opacity" | "rotation" | "easing" | "bezier">
+    >,
   ) {
     const base = activeKf ?? {
       id: uid("kf"),
@@ -638,9 +640,22 @@ function OverlayControls({
         </div>
         {activeKf && (
           <div className="mt-2.5 border-t border-line pt-2.5">
-            <EasingPicker
-              value={activeKf.easing ?? "ease-in-out"}
-              onChange={(easing) => upsertKf({ easing })}
+            <EasingGraphEditor
+              easing={activeKf.easing ?? "ease-in-out"}
+              bezier={activeKf.bezier}
+              segmentLabel={
+                prevKf
+                  ? `${formatTime(prevKf.time, true)} → ${formatTime(activeKf.time, true)}`
+                  : formatTime(activeKf.time, true)
+              }
+              onChange={(easing, bezier) => upsertKf({ easing, bezier })}
+              onApplyAll={(easing, bezier) =>
+                onChange(overlay.id, {
+                  keyframes: sortKeyframes(
+                    keyframes.map((k) => ({ ...k, easing, bezier })),
+                  ),
+                })
+              }
             />
           </div>
         )}

@@ -13,7 +13,7 @@ import {
   DiamondIcon,
   XIcon,
 } from "./icons";
-import { EasingSelectCompact } from "./EasingPicker";
+import EasingGraphEditor from "./EasingGraphEditor";
 
 type Props = {
   label?: string;
@@ -149,13 +149,27 @@ export default function BlurKeyframeControl({
       {sorted.length > 0 && (
         <div className="space-y-1.5 pt-0.5">
           {activeKf && (
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[9.5px] font-medium text-muted">Easing</span>
-              <EasingSelectCompact
-                value={activeKf.easing ?? "ease-in-out"}
-                onChange={(easing) =>
+            <div className="border-t border-line/70 pt-2">
+              <EasingGraphEditor
+                compact
+                label="Easing Blur"
+                easing={activeKf.easing ?? "ease-in-out"}
+                bezier={activeKf.bezier}
+                segmentLabel={
+                  prevKf
+                    ? `${formatTime(prevKf.time, true)} → ${formatTime(activeKf.time, true)}`
+                    : formatTime(activeKf.time, true)
+                }
+                onChange={(easing, bezier) =>
                   onChangeKeyframes(
-                    sorted.map((k) => (k.id === activeKf.id ? { ...k, easing } : k)),
+                    sorted.map((k) =>
+                      k.id === activeKf.id ? { ...k, easing, bezier } : k,
+                    ),
+                  )
+                }
+                onApplyAll={(easing, bezier) =>
+                  onChangeKeyframes(
+                    sorted.map((k) => ({ ...k, easing, bezier })),
                   )
                 }
               />

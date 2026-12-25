@@ -255,6 +255,8 @@ export type TextLayer = {
 
 export const MAX_KEYFRAMES_PER_TRACK = 60;
 
+export type BezierCurve = [number, number, number, number];
+
 export type KeyframeEasing =
   | "linear"
   | "ease-in"
@@ -262,23 +264,66 @@ export type KeyframeEasing =
   | "ease-in-out"
   | "cubic"
   | "sine"
+  | "expo-in"
   | "expo-out"
+  | "circ-in-out"
+  | "anticipate"
   | "back-out"
+  | "back-in-out"
   | "spring"
-  | "bounce";
+  | "bounce"
+  | "custom";
 
-export const EASING_OPTIONS: { id: KeyframeEasing; label: string; shortLabel: string }[] = [
-  { id: "linear", label: "Linear", shortLabel: "Lin" },
-  { id: "ease-in", label: "Ease In", shortLabel: "In" },
-  { id: "ease-out", label: "Ease Out", shortLabel: "Out" },
-  { id: "ease-in-out", label: "Ease In-Out", shortLabel: "Both" },
-  { id: "cubic", label: "Smooth Cubic", shortLabel: "Smooth" },
-  { id: "sine", label: "Sine Wave", shortLabel: "Sine" },
-  { id: "expo-out", label: "Expo Snap", shortLabel: "Expo" },
-  { id: "back-out", label: "Overshoot", shortLabel: "Back" },
+export const EASING_BEZIER_PRESETS: Partial<Record<KeyframeEasing, BezierCurve>> = {
+  linear: [0, 0, 1, 1],
+  "ease-in": [0.42, 0, 1, 1],
+  "ease-out": [0, 0, 0.58, 1],
+  "ease-in-out": [0.42, 0, 0.58, 1],
+  cubic: [0.65, 0, 0.35, 1],
+  sine: [0.37, 0, 0.63, 1],
+  "expo-in": [0.7, 0, 0.84, 0],
+  "expo-out": [0.16, 1, 0.3, 1],
+  "circ-in-out": [0.85, 0, 0.15, 1],
+  anticipate: [0.36, -0.45, 0.66, 1],
+  "back-out": [0.34, 1.56, 0.64, 1],
+  "back-in-out": [0.68, -0.55, 0.27, 1.55],
+};
+
+export const EASING_OPTIONS: { id: KeyframeEasing; label: string; shortLabel: string; bezier?: BezierCurve }[] = [
+  { id: "linear", label: "Linear", shortLabel: "Lin", bezier: [0, 0, 1, 1] },
+  { id: "ease-in", label: "Ease In", shortLabel: "In", bezier: [0.42, 0, 1, 1] },
+  { id: "ease-out", label: "Ease Out", shortLabel: "Out", bezier: [0, 0, 0.58, 1] },
+  { id: "ease-in-out", label: "Ease In-Out", shortLabel: "Both", bezier: [0.42, 0, 0.58, 1] },
+  { id: "cubic", label: "Smooth Cubic", shortLabel: "Smooth", bezier: [0.65, 0, 0.35, 1] },
+  { id: "sine", label: "Sine Wave", shortLabel: "Sine", bezier: [0.37, 0, 0.63, 1] },
+  { id: "expo-in", label: "Expo In", shortLabel: "Exp In", bezier: [0.7, 0, 0.84, 0] },
+  { id: "expo-out", label: "Expo Snap", shortLabel: "Exp Out", bezier: [0.16, 1, 0.3, 1] },
+  { id: "circ-in-out", label: "Circular", shortLabel: "Circ", bezier: [0.85, 0, 0.15, 1] },
+  { id: "anticipate", label: "Anticipate", shortLabel: "Antic", bezier: [0.36, -0.45, 0.66, 1] },
+  { id: "back-out", label: "Overshoot", shortLabel: "Back", bezier: [0.34, 1.56, 0.64, 1] },
+  { id: "back-in-out", label: "Elastic Whip", shortLabel: "Whip", bezier: [0.68, -0.55, 0.27, 1.55] },
   { id: "spring", label: "Spring", shortLabel: "Spring" },
   { id: "bounce", label: "Bounce", shortLabel: "Bounce" },
+  { id: "custom", label: "Custom Bézier", shortLabel: "Custom" },
 ];
+
+export function clampBezier(bezier?: BezierCurve | null): BezierCurve {
+  if (!Array.isArray(bezier) || bezier.length !== 4) return [0.42, 0, 0.58, 1];
+  return [
+    Math.max(0, Math.min(1, finiteNum(bezier[0], 0.42))),
+    Math.max(-0.6, Math.min(1.6, finiteNum(bezier[1], 0))),
+    Math.max(0, Math.min(1, finiteNum(bezier[2], 0.58))),
+    Math.max(-0.6, Math.min(1.6, finiteNum(bezier[3], 1))),
+  ];
+}
+
+export function getBezierForEasing(easing: KeyframeEasing = "ease-in-out", bezier?: BezierCurve): BezierCurve | null {
+  if (easing === "custom") return clampBezier(bezier);
+  if (Array.isArray(bezier) && bezier.length === 4 && easing !== "spring" && easing !== "bounce") {
+    return clampBezier(bezier);
+  }
+  return EASING_BEZIER_PRESETS[easing] ?? null;
+}
 
 export type TextKeyframe = {
   id: string;
@@ -292,6 +337,8 @@ export type TextKeyframe = {
   rotation?: number;
   /** Easing curve leading into this keyframe. */
   easing?: KeyframeEasing;
+  /** Optional custom cubic-bezier control points [x1, y1, x2, y2]. */
+  bezier?: BezierCurve;
 };
 
 export type OverlayAnimation =
@@ -446,31 +493,65 @@ function finiteNum(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+/** Accurate cubic-bezier(x1, y1, x2, y2) evaluator using Newton-Raphson with bisection fallback. */
+export function solveCubicBezier(t: number, x1: number, y1: number, x2: number, y2: number): number {
+  const c = Math.max(0, Math.min(1, finiteNum(t, 0)));
+  if (c === 0 || c === 1) return c;
+  if (x1 === y1 && x2 === y2) return c;
+
+  const sampleX = (u: number) => 3 * (1 - u) * (1 - u) * u * x1 + 3 * (1 - u) * u * u * x2 + u * u * u;
+  const sampleY = (u: number) => 3 * (1 - u) * (1 - u) * u * y1 + 3 * (1 - u) * u * u * y2 + u * u * u;
+  const sampleDX = (u: number) =>
+    3 * (1 - u) * (1 - u) * x1 + 6 * (1 - u) * u * (x2 - x1) + 3 * u * u * (1 - x2);
+
+  let u = c;
+  for (let i = 0; i < 6; i++) {
+    const err = sampleX(u) - c;
+    if (Math.abs(err) < 1e-5) return sampleY(u);
+    const dx = sampleDX(u);
+    if (Math.abs(dx) < 1e-6) break;
+    u -= err / dx;
+  }
+
+  let lo = 0;
+  let hi = 1;
+  u = c;
+  for (let i = 0; i < 12; i++) {
+    const x = sampleX(u);
+    if (Math.abs(x - c) < 1e-5) break;
+    if (x < c) lo = u;
+    else hi = u;
+    u = 0.5 * (lo + hi);
+  }
+  return sampleY(u);
+}
+
 /** Unified easing curve evaluator shared across transform, blur, adjustment, and effect keyframes. */
-export function applyEasing(t: number, easing: KeyframeEasing = "ease-in-out"): number {
+export function applyEasing(
+  t: number,
+  easing: KeyframeEasing = "ease-in-out",
+  bezier?: BezierCurve,
+): number {
   const safeT = finiteNum(t, 0);
   const c = Math.max(0, Math.min(1, safeT));
   if (c === 0 || c === 1) return c;
+
+  if (easing === "custom" && bezier) {
+    const [x1, y1, x2, y2] = clampBezier(bezier);
+    return solveCubicBezier(c, x1, y1, x2, y2);
+  }
+
+  if (bezier && easing !== "spring" && easing !== "bounce") {
+    const [x1, y1, x2, y2] = clampBezier(bezier);
+    return solveCubicBezier(c, x1, y1, x2, y2);
+  }
+
+  const presetBezier = EASING_BEZIER_PRESETS[easing];
+  if (presetBezier) {
+    return solveCubicBezier(c, presetBezier[0], presetBezier[1], presetBezier[2], presetBezier[3]);
+  }
+
   switch (easing) {
-    case "linear":
-      return c;
-    case "ease-in":
-      return c * c;
-    case "ease-out":
-      return 1 - (1 - c) * (1 - c);
-    case "ease-in-out":
-      return c < 0.5 ? 2 * c * c : 1 - Math.pow(-2 * c + 2, 2) / 2;
-    case "cubic":
-      return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
-    case "sine":
-      return -(Math.cos(Math.PI * c) - 1) / 2;
-    case "expo-out":
-      return 1 - Math.pow(2, -10 * c);
-    case "back-out": {
-      const c1 = 1.70158;
-      const c3 = c1 + 1;
-      return 1 + c3 * Math.pow(c - 1, 3) + c1 * Math.pow(c - 1, 2);
-    }
     case "spring":
       return 1 - Math.exp(-6.2 * c) * Math.cos(10.5 * c);
     case "bounce": {
@@ -509,6 +590,8 @@ export type TransformKeyframe = {
   opacity: number;
   /** Easing curve leading into this keyframe. */
   easing?: KeyframeEasing;
+  /** Optional custom cubic-bezier control points [x1, y1, x2, y2]. */
+  bezier?: BezierCurve;
 };
 
 export function sortTransformKeyframes(keyframes?: TransformKeyframe[]): TransformKeyframe[] {
@@ -550,7 +633,7 @@ export function sampleClipTransform(
     if (t >= a.time && t <= b.time) {
       const span = b.time - a.time;
       if (span <= 0.0001) return fromKf(b);
-      const p = applyEasing((t - a.time) / span, b.easing ?? "ease-in-out");
+      const p = applyEasing((t - a.time) / span, b.easing ?? "ease-in-out", b.bezier);
       const ka = fromKf(a);
       const kb = fromKf(b);
       return {
@@ -601,7 +684,7 @@ export function sampleTextKeyframes(
     if (t >= a.time && t <= b.time) {
       const span = b.time - a.time;
       if (span <= 0.0001) return fromKf(b);
-      const p = applyEasing((t - a.time) / span, b.easing ?? "ease-in-out");
+      const p = applyEasing((t - a.time) / span, b.easing ?? "ease-in-out", b.bezier);
       const ka = fromKf(a);
       const kb = fromKf(b);
       return {
@@ -647,7 +730,7 @@ export function sampleOverlayKeyframes(
     if (t >= a.time && t <= b.time) {
       const span = b.time - a.time;
       if (span <= 0.0001) return fromKf(b);
-      const p = applyEasing((t - a.time) / span, b.easing ?? "ease-in-out");
+      const p = applyEasing((t - a.time) / span, b.easing ?? "ease-in-out", b.bezier);
       const ka = fromKf(a);
       const kb = fromKf(b);
       return {
@@ -673,15 +756,26 @@ export type ClipTransition = {
 export const DEFAULT_TRANSITION: ClipTransition = { type: "none", duration: 0.6 };
 export const MAX_TRANSITION = 1.5;
 
+export const DEFAULT_IMAGE_CLIP_DURATION = 3;
+export const MAX_IMAGE_CLIP_DURATION = 60;
+
 export type MediaAsset = {
   id: string;
   url: string;
   name: string;
-  kind: "video" | "audio";
+  kind: "video" | "audio" | "image";
   duration: number;
   width?: number;
   height?: number;
 };
+
+export function isImageAsset(asset?: MediaAsset | null): boolean {
+  return asset?.kind === "image";
+}
+
+export function isImageClip(clip?: Clip | null): boolean {
+  return Boolean(clip && !clip.nestedId && clip.asset?.kind === "image");
+}
 
 /** One video in the sequence. */
 export type Clip = {
@@ -868,6 +962,7 @@ export type AdjustmentKeyframe = {
   radialBlurCenterX?: number; // 0..1
   radialBlurCenterY?: number; // 0..1
   easing?: KeyframeEasing;
+  bezier?: BezierCurve;
 };
 
 export type AdjustmentLayer = {
@@ -1030,7 +1125,7 @@ export function sampleAdjustmentKeyframes(
     if (t >= a.time && t <= b.time) {
       const span = b.time - a.time;
       if (span <= 0.0001) return fromKf(b);
-      const p = applyEasing((t - a.time) / span, b.easing ?? "ease-in-out");
+      const p = applyEasing((t - a.time) / span, b.easing ?? "ease-in-out", b.bezier);
       const ka = fromKf(a);
       const kb = fromKf(b);
       const lerp = (x: number, y: number) => x + (y - x) * p;
@@ -1087,6 +1182,9 @@ export function effectiveClipSourceDuration(
   if (clip.nestedId && nestedSequences?.[clip.nestedId]) {
     return Math.max(0.2, nestedSequenceDuration(nestedSequences[clip.nestedId]));
   }
+  if (clip.asset?.kind === "image") {
+    return MAX_IMAGE_CLIP_DURATION;
+  }
   return Math.max(0.2, clip.asset.duration || clip.trimEnd || 0.2);
 }
 
@@ -1126,6 +1224,7 @@ export type NormalizedTextKeyframe = {
   opacity: number;
   rotation?: number;
   easing?: KeyframeEasing;
+  bezier?: BezierCurve;
 };
 
 export type PresetSoundRef = {
@@ -1212,8 +1311,11 @@ export type RadialBlurMode = "zoom" | "spin";
 
 export type LayerEffectCategory = "blur" | "glitch" | "retro" | "color" | "motion";
 
+export type MotionBlurMode = "directional" | "trail";
+
 export type LayerEffectType =
   | "radial-blur"
+  | "motion-blur"
   | "gaussian-blur"
   | "glow"
   | "rgb-split"
@@ -1237,12 +1339,20 @@ export type EffectKeyframe = {
   centerX?: number;
   /** Radial blur origin Y (0..1). */
   centerY?: number;
+  /** Motion blur angle in degrees (0..360) for directional mode. */
+  angle?: number;
+  /** Motion blur frame trail count (2..8) for trail mode. */
+  trailLength?: number;
+  /** Motion blur trail decay (0.2..0.9) for trail mode. */
+  trailDecay?: number;
   /** Animation speed multiplier (0.2..3). */
   speed?: number;
   /** Quantization levels for posterize (2..12). */
   levels?: number;
   /** Easing curve leading into this keyframe. */
   easing?: KeyframeEasing;
+  /** Optional custom cubic-bezier control points [x1, y1, x2, y2]. */
+  bezier?: BezierCurve;
 };
 
 export type LayerEffect = {
@@ -1257,6 +1367,14 @@ export type LayerEffect = {
   centerX?: number;
   /** Radial blur origin Y (0..1, defaults to 0.5). */
   centerY?: number;
+  /** Motion blur mode (directional blur or frame-trail). */
+  motionBlurMode?: MotionBlurMode;
+  /** Motion blur angle in degrees (0..360, defaults to 0 = horizontal). */
+  angle?: number;
+  /** Motion blur frame trail length (2..8 frames, defaults to 4). */
+  trailLength?: number;
+  /** Motion blur trail decay factor (0.2..0.9, defaults to 0.62). */
+  trailDecay?: number;
   /** Duotone shadow color (hex). */
   colorA?: string;
   /** Duotone highlight color (hex). */
@@ -1290,6 +1408,15 @@ export function sampleEffectAt(fx: LayerEffect, time: number): LayerEffect {
     ...(fx.centerY !== undefined || k.centerY !== undefined
       ? { centerY: clampVal(finiteNum(k.centerY, finiteNum(fx.centerY, 0.5)), 0, 1) }
       : {}),
+    ...(fx.angle !== undefined || k.angle !== undefined
+      ? { angle: clampVal(finiteNum(k.angle, finiteNum(fx.angle, 0)), 0, 360) }
+      : {}),
+    ...(fx.trailLength !== undefined || k.trailLength !== undefined
+      ? { trailLength: Math.round(clampVal(finiteNum(k.trailLength, finiteNum(fx.trailLength, 4)), 2, 8)) }
+      : {}),
+    ...(fx.trailDecay !== undefined || k.trailDecay !== undefined
+      ? { trailDecay: clampVal(finiteNum(k.trailDecay, finiteNum(fx.trailDecay, 0.62)), 0.2, 0.9) }
+      : {}),
     ...(fx.speed !== undefined || k.speed !== undefined
       ? { speed: clampVal(finiteNum(k.speed, finiteNum(fx.speed, 1)), 0.2, 3) }
       : {}),
@@ -1307,7 +1434,7 @@ export function sampleEffectAt(fx: LayerEffect, time: number): LayerEffect {
     if (t >= a.time && t <= b.time) {
       const span = b.time - a.time;
       if (span <= 0.0001) return fromKf(b);
-      const p = applyEasing((t - a.time) / span, b.easing ?? "ease-in-out");
+      const p = applyEasing((t - a.time) / span, b.easing ?? "ease-in-out", b.bezier);
       const lerp = (x: number, y: number) => x + (y - x) * p;
       return {
         ...fx,
@@ -1327,6 +1454,35 @@ export function sampleEffectAt(fx: LayerEffect, time: number): LayerEffect {
                 lerp(finiteNum(a.centerY, finiteNum(fx.centerY, 0.5)), finiteNum(b.centerY, finiteNum(fx.centerY, 0.5))),
                 0,
                 1,
+              ),
+            }
+          : {}),
+        ...(fx.angle !== undefined || a.angle !== undefined || b.angle !== undefined
+          ? {
+              angle: clampVal(
+                lerp(finiteNum(a.angle, finiteNum(fx.angle, 0)), finiteNum(b.angle, finiteNum(fx.angle, 0))),
+                0,
+                360,
+              ),
+            }
+          : {}),
+        ...(fx.trailLength !== undefined || a.trailLength !== undefined || b.trailLength !== undefined
+          ? {
+              trailLength: Math.round(
+                clampVal(
+                  lerp(finiteNum(a.trailLength, finiteNum(fx.trailLength, 4)), finiteNum(b.trailLength, finiteNum(fx.trailLength, 4))),
+                  2,
+                  8,
+                ),
+              ),
+            }
+          : {}),
+        ...(fx.trailDecay !== undefined || a.trailDecay !== undefined || b.trailDecay !== undefined
+          ? {
+              trailDecay: clampVal(
+                lerp(finiteNum(a.trailDecay, finiteNum(fx.trailDecay, 0.62)), finiteNum(b.trailDecay, finiteNum(fx.trailDecay, 0.62))),
+                0.2,
+                0.9,
               ),
             }
           : {}),
@@ -1361,6 +1517,7 @@ export function snapshotEffectKeyframe(
   id: string,
   time: number,
   easing: KeyframeEasing = "ease-in-out",
+  bezier?: BezierCurve,
 ): EffectKeyframe {
   const cur = sampleEffectAt(fx, time);
   return {
@@ -1370,11 +1527,15 @@ export function snapshotEffectKeyframe(
     ...(cur.type === "radial-blur"
       ? { centerX: cur.centerX ?? 0.5, centerY: cur.centerY ?? 0.5 }
       : {}),
+    ...(cur.type === "motion-blur"
+      ? { angle: cur.angle ?? 0, trailLength: cur.trailLength ?? 4, trailDecay: cur.trailDecay ?? 0.62 }
+      : {}),
     ...(cur.type === "shake" || cur.type === "flicker" || cur.type === "vhs" || cur.type === "flash"
       ? { speed: cur.speed ?? 1 }
       : {}),
     ...(cur.type === "posterize" ? { levels: cur.levels ?? 5 } : {}),
     easing,
+    ...(bezier ? { bezier: clampBezier(bezier) } : {}),
   };
 }
 
@@ -1397,6 +1558,15 @@ export const EFFECT_CATALOG: EffectCatalogItem[] = [
     description: "Zoom atau spin blur dari titik pusat X/Y.",
     defaultIntensity: 45,
     accent: "from-sky-500/40 via-indigo-500/30 to-transparent",
+  },
+  {
+    type: "motion-blur",
+    label: "Motion Blur",
+    shortLabel: "Motion",
+    category: "motion",
+    description: "Directional blur searah sudut atau jejak frame-trail.",
+    defaultIntensity: 55,
+    accent: "from-cyan-500/45 via-blue-500/30 to-transparent",
   },
   {
     type: "gaussian-blur",
@@ -1516,6 +1686,9 @@ export function createDefaultEffect(type: LayerEffectType, id?: string): LayerEf
     enabled: true,
     intensity: item?.defaultIntensity ?? 50,
     ...(type === "radial-blur" ? { mode: "zoom" as RadialBlurMode, centerX: 0.5, centerY: 0.5 } : {}),
+    ...(type === "motion-blur"
+      ? { motionBlurMode: "directional" as MotionBlurMode, angle: 0, trailLength: 4, trailDecay: 0.62 }
+      : {}),
     ...(type === "duotone" ? { colorA: "#1e1b4b", colorB: "#f59e0b" } : {}),
     ...(type === "posterize" ? { levels: 5 } : {}),
     ...(type === "shake" || type === "flicker" || type === "vhs" || type === "flash" ? { speed: 1 } : {}),
@@ -1553,6 +1726,7 @@ export type BlurKeyframe = {
   /** Blur radius in px at 1080 base (0..60). */
   blur: number;
   easing?: KeyframeEasing;
+  bezier?: BezierCurve;
 };
 
 export function sortBlurKeyframes(keyframes?: BlurKeyframe[]): BlurKeyframe[] {
@@ -1585,7 +1759,7 @@ export function sampleBlurAt(
     if (t >= a.time && t <= b.time) {
       const span = b.time - a.time;
       if (span <= 0.0001) return Math.max(0, Math.min(60, finiteNum(b.blur, fallback)));
-      const p = applyEasing((t - a.time) / span, b.easing ?? "ease-in-out");
+      const p = applyEasing((t - a.time) / span, b.easing ?? "ease-in-out", b.bezier);
       const ba = finiteNum(a.blur, fallback);
       const bb = finiteNum(b.blur, fallback);
       return Math.max(0, Math.min(60, ba + (bb - ba) * p));

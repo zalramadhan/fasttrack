@@ -2,8 +2,10 @@ import {
   drawFrame,
   ensureOverlayImage,
   type ClipTransform,
+  type DrawableMedia,
   type ExtraVideoEntry,
 } from "./render";
+import { clearMotionBlurTrails } from "./effects";
 import { ensureLayerFonts } from "./fonts";
 import { TransitionCompositor } from "./transition-compositor";
 import {
@@ -134,6 +136,29 @@ async function loadVideo(url: string) {
   return video;
 }
 
+async function loadImage(url: string): Promise<HTMLImageElement> {
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  await new Promise<void>((resolve, reject) => {
+    const ok = () => {
+      cleanup();
+      resolve();
+    };
+    const fail = () => {
+      cleanup();
+      reject(new Error("Gagal memuat gambar sumber."));
+    };
+    const cleanup = () => {
+      img.removeEventListener("load", ok);
+      img.removeEventListener("error", fail);
+    };
+    img.addEventListener("load", ok);
+    img.addEventListener("error", fail);
+    img.src = url;
+  });
+  return img;
+}
+
 function waitForFrame(video: HTMLVideoElement) {
   return new Promise<void>((resolve) => {
     const rvfc = (
@@ -209,21 +234,36 @@ export async function exportVideo(
   const nestedSequences = args.nestedSequences ?? {};
   const extraVideoClips = args.extraVideoClips ?? [];
   const videoMap = new Map<string, HTMLVideoElement>();
-  const videoPromises: Promise<void>[] = [];
+  const imageMap = new Map<string, HTMLImageElement>();
+  const mediaPromises: Promise<void>[] = [];
 
   for (const item of timeline) {
     const nest = item.clip.nestedId ? nestedSequences[item.clip.nestedId] : null;
     if (nest) {
       for (const inner of nest.clips) {
         const key = `${item.clip.key}::${inner.key}`;
-        videoPromises.push(
-          loadVideo(inner.asset.url).then((el) => {
-            videoMap.set(key, el);
-          }),
-        );
+        if (inner.asset.kind === "image") {
+          mediaPromises.push(
+            loadImage(inner.asset.url).then((el) => {
+              imageMap.set(key, el);
+            }),
+          );
+        } else {
+          mediaPromises.push(
+            loadVideo(inner.asset.url).then((el) => {
+              videoMap.set(key, el);
+            }),
+          );
+        }
       }
+    } else if (item.clip.asset.kind === "image") {
+      mediaPromises.push(
+        loadImage(item.clip.asset.url).then((el) => {
+          imageMap.set(item.clip.key, el);
+        }),
+      );
     } else {
-      videoPromises.push(
+      mediaPromises.push(
         loadVideo(item.clip.asset.url).then((el) => {
           videoMap.set(item.clip.key, el);
         }),
@@ -232,13 +272,14 @@ export async function exportVideo(
   }
   for (const fclip of extraVideoClips) {
     const key = `extra:${fclip.id}`;
-    videoPromises.push(
+    mediaPromises.push(
       loadVideo(fclip.asset.url).then((el) => {
         videoMap.set(key, el);
       }),
     );
   }
-  await Promise.all(videoPromises);
+  await Promise.all(mediaPromises);
+  clearMotionBlurTrails();
 
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -352,6 +393,8 @@ export async function exportVideo(
       video.load();
     });
     videoMap.clear();
+    imageMap.clear();
+    clearMotionBlurTrails();
   };
 
   const cleanup = async () => {
@@ -371,8 +414,8 @@ export async function exportVideo(
         targetItem: (typeof timeline)[number],
         outerLocalSec: number,
       ): Promise<{
-        video: HTMLVideoElement | null;
-        incomingVideo: HTMLVideoElement | null;
+        video: DrawableMedia | null;
+        incomingVideo: DrawableMedia | null;
         transitionType?: string;
         transitionProgress?: number;
         clipTransform?: ClipTransform;
@@ -387,7 +430,10 @@ export async function exportVideo(
           const nestedLocal = targetItem.clip.trimStart + effOuterLocal * clipSpeed(targetItem.clip);
           const resolved = resolveNestedClipAt(nest, nestedLocal);
           if (resolved) {
-            const innerVid = videoMap.get(`${targetItem.clip.key}::${resolved.item.clip.key}`) ?? null;
+            const innerKey = `${targetItem.clip.key}::${resolved.item.clip.key}`;
+            const innerVid = videoMap.get(innerKey) ?? null;
+            const innerImg = imageMap.get(innerKey) ?? null;
+            const innerMedia: DrawableMedia | null = innerImg ?? innerVid;
             const innerQTime =
               resolved.item.clip.posterizeFps && resolved.item.clip.posterizeFps > 0
                 ? resolved.item.clip.trimStart +
@@ -398,15 +444,17 @@ export async function exportVideo(
                 : resolved.innerSourceTime;
             if (innerVid) await seekVideo(innerVid, innerQTime);
             if (resolved.transition) {
-              const innTo = videoMap.get(`${targetItem.clip.key}::${resolved.transition.to.clip.key}`) ?? null;
+              const toKey = `${targetItem.clip.key}::${resolved.transition.to.clip.key}`;
+              const innToVid = videoMap.get(toKey) ?? null;
+              const innToImg = imageMap.get(toKey) ?? null;
               const toLocal = Math.max(0, nestedLocal - resolved.transition.to.offset);
               const toSource =
                 resolved.transition.to.clip.trimStart +
                 toLocal * clipSpeed(resolved.transition.to.clip);
-              if (innTo) await seekVideo(innTo, toSource);
+              if (innToVid) await seekVideo(innToVid, toSource);
               return {
-                video: innerVid,
-                incomingVideo: innTo,
+                video: innerMedia,
+                incomingVideo: innToImg ?? innToVid,
                 transitionType: resolved.transition.to.clip.transition.type,
                 transitionProgress: resolved.transition.progress,
                 clipTransform: clipTransformOf(resolved.item.clip) ?? clipTransformOf(targetItem.clip),
@@ -415,11 +463,19 @@ export async function exportVideo(
               };
             }
             return {
-              video: innerVid,
+              video: innerMedia,
               incomingVideo: null,
               clipTransform: clipTransformOf(resolved.item.clip) ?? clipTransformOf(targetItem.clip),
             };
           }
+        }
+        const img = imageMap.get(targetItem.clip.key) ?? null;
+        if (img) {
+          return {
+            video: img,
+            incomingVideo: null,
+            clipTransform: clipTransformOf(targetItem.clip, outerLocalSec),
+          };
         }
         const vid = videoMap.get(targetItem.clip.key) ?? null;
         if (vid) {

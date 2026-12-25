@@ -15,7 +15,7 @@ export function userUploadQuota(plan: "free" | "lifetime") {
 
 export type AssetMeta = {
   id: string;
-  kind: "video" | "audio";
+  kind: "video" | "audio" | "image";
   name: string;
   mime: string;
   ext: string;
@@ -46,6 +46,15 @@ export const AUDIO_TYPES: Record<string, string> = {
   "audio/x-flac": "flac",
 };
 
+export const IMAGE_TYPES: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/svg+xml": "svg",
+};
+
 const MIME_BY_EXT: Record<string, string> = {
   mp4: "video/mp4",
   m4v: "video/mp4",
@@ -58,6 +67,12 @@ const MIME_BY_EXT: Record<string, string> = {
   aac: "audio/aac",
   ogg: "audio/ogg",
   flac: "audio/flac",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  svg: "image/svg+xml",
 };
 
 export function isSafeId(id: string) {

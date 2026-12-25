@@ -60,10 +60,29 @@ export type ExtraVideoEntry = {
   video: HTMLVideoElement | null;
 };
 
+export type DrawableMedia = HTMLVideoElement | HTMLImageElement;
+
+function isMediaReady(media: DrawableMedia | null | undefined): media is DrawableMedia {
+  if (!media) return false;
+  if (typeof HTMLImageElement !== "undefined" && media instanceof HTMLImageElement) {
+    return media.complete && media.naturalWidth > 0;
+  }
+  const vid = media as HTMLVideoElement;
+  return vid.readyState >= 2 && vid.videoWidth > 0;
+}
+
+function getMediaSize(media: DrawableMedia): { w: number; h: number } {
+  if (typeof HTMLImageElement !== "undefined" && media instanceof HTMLImageElement) {
+    return { w: media.naturalWidth || 1, h: media.naturalHeight || 1 };
+  }
+  const vid = media as HTMLVideoElement;
+  return { w: vid.videoWidth || 1, h: vid.videoHeight || 1 };
+}
+
 export type FrameInput = {
   width: number;
   height: number;
-  video: HTMLVideoElement | null;
+  video: DrawableMedia | null;
   layers: TextLayer[];
   overlays?: ImageOverlay[];
   adjustmentLayers?: AdjustmentLayer[];
@@ -106,7 +125,7 @@ export function drawBackgroundLayer(
   width: number,
   height: number,
   frame?: VideoFrame,
-  video?: HTMLVideoElement | null,
+  video?: DrawableMedia | null,
 ) {
   const settings = frame ?? DEFAULT_VIDEO_FRAME;
   ctx.save();
@@ -142,9 +161,8 @@ export function drawBackgroundLayer(
       ctx.fillStyle = `rgba(0, 0, 0, ${dim})`;
       ctx.fillRect(0, 0, width, height);
     }
-  } else if (settings.background === "blur" && video && video.readyState >= 2 && video.videoWidth > 0) {
-    const vw = video.videoWidth;
-    const vh = video.videoHeight;
+  } else if (settings.background === "blur" && isMediaReady(video)) {
+    const { w: vw, h: vh } = getMediaSize(video);
     const bgScale = Math.max(width / vw, height / vh) * 1.15;
     const bw = vw * bgScale;
     const bh = vh * bgScale;
@@ -218,7 +236,7 @@ function drawFreeVideoClip(
     vCtx.restore();
   };
 
-  drawWithLayerEffects(ctx, width, height, clip.effects, qTime, paint);
+  drawWithLayerEffects(ctx, width, height, clip.effects, qTime, paint, `extra:${clip.id}`);
 }
 
 // Lightweight in-memory image cache for overlays & stickers so preview + export stay synchronous after load.
@@ -416,9 +434,17 @@ export function renderWithAdjustmentLayers(
           pCtx.drawImage(dst, 0, 0, width, height);
           pCtx.restore();
           dstCtx.clearRect(0, 0, width, height);
-          drawWithLayerEffects(dstCtx, width, height, layer.effects, qTime, (fxCtx) => {
-            fxCtx.drawImage(tempSwap, 0, 0, width, height);
-          });
+          drawWithLayerEffects(
+            dstCtx,
+            width,
+            height,
+            layer.effects,
+            qTime,
+            (fxCtx) => {
+              fxCtx.drawImage(tempSwap, 0, 0, width, height);
+            },
+            `adj:${layer.id}`,
+          );
         }
       }
     }
@@ -502,7 +528,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, input: FrameInput) {
 /** Background + framed video + color grade + finishing FX only, without text/overlays. */
 export function drawVideoScene(
   ctx: CanvasRenderingContext2D,
-  video: HTMLVideoElement | null,
+  video: DrawableMedia | null,
   width: number,
   height: number,
   frame?: VideoFrame,
@@ -524,7 +550,7 @@ export function drawVideoScene(
       vCtx.fillRect(0, 0, width, height);
     }
 
-    if (video && video.readyState >= 2 && video.videoWidth > 0) {
+    if (isMediaReady(video)) {
       drawVideo(vCtx, video, width, height, frame, clipTransform, { skipBg, blurPx: clipBlur });
     }
     if (frame?.color) {
@@ -539,8 +565,7 @@ export function drawVideoScene(
     clipPosterizeFps &&
     clipPosterizeFps > 0 &&
     !alwaysRefresh &&
-    video &&
-    video.readyState >= 2
+    isMediaReady(video)
   ) {
     const bucket = Math.floor(Math.max(0, time) * clipPosterizeFps);
     const trTag = clipTransform
@@ -550,11 +575,15 @@ export function drawVideoScene(
       ? clipEffects!
           .map((e) => {
             const s = sampleEffectAt(e, qTime);
-            return `${s.type}:${s.enabled ? 1 : 0}:${Math.round(s.intensity)}:${(s.centerX ?? 0.5).toFixed(2)}:${(s.centerY ?? 0.5).toFixed(2)}:${(s.speed ?? 1).toFixed(1)}:${s.levels ?? 0}`;
+            return `${s.type}:${s.enabled ? 1 : 0}:${Math.round(s.intensity)}:${(s.centerX ?? 0.5).toFixed(2)}:${(s.centerY ?? 0.5).toFixed(2)}:${Math.round(s.angle ?? 0)}:${s.trailLength ?? 4}:${(s.speed ?? 1).toFixed(1)}:${s.levels ?? 0}`;
           })
           .join(",")
       : "";
-    const cacheKey = `${clipCacheKey ?? video.currentSrc}|${width}x${height}|${clipPosterizeFps}|${bucket}|${Math.round(clipBlur)}|${trTag}|${fxTag}`;
+    const fallbackSrc =
+      typeof HTMLImageElement !== "undefined" && video instanceof HTMLImageElement
+        ? video.currentSrc || video.src
+        : (video as HTMLVideoElement).currentSrc;
+    const cacheKey = `${clipCacheKey ?? fallbackSrc}|${width}x${height}|${clipPosterizeFps}|${bucket}|${Math.round(clipBlur)}|${trTag}|${fxTag}`;
     clipPosterizeCache = ensureScratchCanvas(clipPosterizeCache, width, height);
     if (clipPosterizeCache) {
       if (clipPosterizeKey !== cacheKey) {
@@ -565,7 +594,15 @@ export function drawVideoScene(
           cCtx.globalAlpha = 1;
           cCtx.filter = "none";
           cCtx.clearRect(0, 0, width, height);
-          drawWithLayerEffects(cCtx, width, height, clipEffects, qTime, paintVideo);
+          drawWithLayerEffects(
+            cCtx,
+            width,
+            height,
+            clipEffects,
+            qTime,
+            paintVideo,
+            `clip:${clipCacheKey ?? "main"}`,
+          );
           cCtx.restore();
           clipPosterizeKey = cacheKey;
         }
@@ -582,7 +619,15 @@ export function drawVideoScene(
     clipPosterizeKey = "";
   }
 
-  drawWithLayerEffects(ctx, width, height, clipEffects, qTime, paintVideo);
+  drawWithLayerEffects(
+    ctx,
+    width,
+    height,
+    clipEffects,
+    qTime,
+    paintVideo,
+    `clip:${clipCacheKey ?? "main"}`,
+  );
 }
 
 type OverlayAnimTransform = {
@@ -765,7 +810,7 @@ export function drawOverlays(
       oCtx.drawImage(img, -w / 2, -h / 2, w, h);
       oCtx.restore();
     };
-    drawWithLayerEffects(ctx, width, height, overlay.effects, qTime, drawSingle);
+    drawWithLayerEffects(ctx, width, height, overlay.effects, qTime, drawSingle, `ov:${overlay.id}`);
   }
   ctx.restore();
 }
@@ -797,33 +842,49 @@ export function drawLayers(
     const kfRotation = kf.rotation ?? layer.rotation ?? 0;
 
     if (!active) {
-      drawWithLayerEffects(ctx, width, height, layer.effects, qTime, (tCtx) => {
-        tCtx.save();
-        if (filter !== "none") tCtx.filter = filter;
-        drawTextLayer(tCtx, positioned, width, height, 0.32 * kfOpacity, {
-          alpha: 1,
-          scale: kfScale,
-          offsetY: 0,
-          rotation: kfRotation,
-        });
-        tCtx.restore();
-      });
+      drawWithLayerEffects(
+        ctx,
+        width,
+        height,
+        layer.effects,
+        qTime,
+        (tCtx) => {
+          tCtx.save();
+          if (filter !== "none") tCtx.filter = filter;
+          drawTextLayer(tCtx, positioned, width, height, 0.32 * kfOpacity, {
+            alpha: 1,
+            scale: kfScale,
+            offsetY: 0,
+            rotation: kfRotation,
+          });
+          tCtx.restore();
+        },
+        `txt:${layer.id}`,
+      );
       continue;
     }
     const animation = layerAnimation(layer, qTime, height);
     const combinedAlpha = animation.alpha * kfOpacity;
     if (combinedAlpha <= 0.001) continue;
-    drawWithLayerEffects(ctx, width, height, layer.effects, qTime, (tCtx) => {
-      tCtx.save();
-      if (filter !== "none") tCtx.filter = filter;
-      drawTextLayer(tCtx, positioned, width, height, 1, {
-        ...animation,
-        alpha: combinedAlpha,
-        scale: animation.scale * kfScale,
-        rotation: kfRotation,
-      });
-      tCtx.restore();
-    });
+    drawWithLayerEffects(
+      ctx,
+      width,
+      height,
+      layer.effects,
+      qTime,
+      (tCtx) => {
+        tCtx.save();
+        if (filter !== "none") tCtx.filter = filter;
+        drawTextLayer(tCtx, positioned, width, height, 1, {
+          ...animation,
+          alpha: combinedAlpha,
+          scale: animation.scale * kfScale,
+          rotation: kfRotation,
+        });
+        tCtx.restore();
+      },
+      `txt:${layer.id}`,
+    );
   }
   ctx.restore();
 }
@@ -918,7 +979,7 @@ export function drawColorOverlays(
 
 function drawVideo(
   ctx: CanvasRenderingContext2D,
-  video: HTMLVideoElement,
+  video: DrawableMedia,
   width: number,
   height: number,
   frame?: VideoFrame,
@@ -926,8 +987,7 @@ function drawVideo(
   options?: { skipBg?: boolean; blurPx?: number },
 ) {
   const settings = frame ?? DEFAULT_VIDEO_FRAME;
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
+  const { w: vw, h: vh } = getMediaSize(video);
   const blurry = settings.background === "blur";
   const contained = settings.background !== "crop";
   const filterStr = buildColorFilter(settings.color);

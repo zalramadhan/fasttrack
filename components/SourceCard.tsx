@@ -121,7 +121,8 @@ export default function SourceCard({
       for (let i = 0; i < files.length; i++) {
         setUploadProgress({ done: i + 1, total: files.length });
         try {
-          const asset = await uploadMedia(files[i], "video");
+          const isImg = files[i].type.startsWith("image/");
+          const asset = await uploadMedia(files[i], isImg ? "image" : "video");
           await onAdd(asset);
         } catch (err) {
           errors.push(
@@ -146,7 +147,8 @@ export default function SourceCard({
     setWorking("replace");
     setReplacingKey(targetKey);
     try {
-      const asset = await uploadMedia(file, "video");
+      const isImg = file.type.startsWith("image/");
+      const asset = await uploadMedia(file, isImg ? "image" : "video");
       await onReplace(targetKey, asset);
     } catch (err) {
       setError(err instanceof Error ? errorText(err.message) : t("common.uploadFailed"));
@@ -536,7 +538,7 @@ export default function SourceCard({
       <input
         ref={inputRef}
         type="file"
-        accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/x-matroska"
+        accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/x-matroska,image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
         multiple
         hidden
         onChange={(event) => {
@@ -547,7 +549,7 @@ export default function SourceCard({
       <input
         ref={replaceInputRef}
         type="file"
-        accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/x-matroska"
+        accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/x-matroska,image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
         hidden
         onChange={(event) => {
           void handleReplaceFile(event.target.files?.[0]);

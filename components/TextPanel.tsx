@@ -20,7 +20,7 @@ import {
 import { BookmarkPlus, Cloud, HardDrive, Pencil, Volume2 } from "lucide-react";
 import AnimationPreviewGrid, { type AnimationMode } from "./AnimationPreviewGrid";
 import BlurKeyframeControl from "./BlurKeyframeControl";
-import EasingPicker from "./EasingPicker";
+import EasingGraphEditor from "./EasingGraphEditor";
 import MotionPresetPicker from "./MotionPresetPicker";
 import { buildMotionKeyframes } from "@/lib/motion-presets";
 import { PosterizeFpsControl } from "./EffectsLibraryPanel";
@@ -1568,7 +1568,9 @@ function KeyframeSection({
   const nextKf = keyframes.find((k) => k.time > clampedTime + KF_MATCH_TOL) ?? null;
 
   function upsertKeyframe(
-    patch: Partial<Pick<TextKeyframe, "x" | "y" | "scale" | "opacity" | "rotation" | "easing">>,
+    patch: Partial<
+      Pick<TextKeyframe, "x" | "y" | "scale" | "opacity" | "rotation" | "easing" | "bezier">
+    >,
   ) {
     const base = activeKf ?? {
       id: uid("kf"),
@@ -1722,11 +1724,27 @@ function KeyframeSection({
           />
 
           {activeKf && (
-            <div className="pt-1">
-              <EasingPicker
+            <div className="border-t border-line pt-2">
+              <EasingGraphEditor
                 label={t("text.kfEasing")}
-                value={activeKf.easing ?? "ease-in-out"}
-                onChange={(easing) => upsertKeyframe({ easing })}
+                easing={activeKf.easing ?? "ease-in-out"}
+                bezier={activeKf.bezier}
+                segmentLabel={
+                  prevKf
+                    ? `${formatTime(prevKf.time, true)} → ${formatTime(activeKf.time, true)}`
+                    : formatTime(activeKf.time, true)
+                }
+                onChange={(easing, bezier) => upsertKeyframe({ easing, bezier })}
+                onApplyAll={(easing, bezier) =>
+                  onChange(
+                    layer.id,
+                    {
+                      keyframes: sortKeyframes(
+                        keyframes.map((k) => ({ ...k, easing, bezier })),
+                      ),
+                    },
+                  )
+                }
               />
             </div>
           )}

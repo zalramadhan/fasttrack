@@ -119,7 +119,7 @@ export function buildArgs(config: ExportJobConfig) {
 
     const clipVolume = Math.max(0, Math.min(1, sourceVolume * (clip.volume ?? 1)));
     const speed = Math.max(0.5, Math.min(2, clip.speed ?? 1));
-    const useAudio = hasAudioStream(clip.path) && clipVolume > 0.001;
+    const useAudio = clipVolume > 0.001 && hasAudioStream(clip.path);
     if (useAudio) {
       args.push(
         "-ss",

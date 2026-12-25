@@ -1,11 +1,11 @@
-import { drawVideoScene, type ClipTransform } from "./render";
+import { drawVideoScene, type ClipTransform, type DrawableMedia } from "./render";
 import { TransitionRenderer } from "./transition-renderer";
 import { getTransition } from "./transitions";
 import type { VideoFrame } from "./types";
 
 export type CompositeInput = {
-  from: HTMLVideoElement | null;
-  to: HTMLVideoElement | null;
+  from: DrawableMedia | null;
+  to: DrawableMedia | null;
   videoFrame?: VideoFrame;
   fromTransform?: ClipTransform;
   toTransform?: ClipTransform;

@@ -6,6 +6,148 @@ let fxTiny: HTMLCanvasElement | null = null;
 let fxChannel: HTMLCanvasElement | null = null;
 let fxGrainTile: HTMLCanvasElement | null = null;
 
+type TrailBufferEntry = {
+  frames: HTMLCanvasElement[];
+  width: number;
+  height: number;
+  lastTime: number;
+};
+
+const motionTrailCache = new Map<string, TrailBufferEntry>();
+const MAX_TRAIL_CACHE_ENTRIES = 12;
+
+export function clearMotionBlurTrails(prefix?: string): void {
+  if (!prefix) {
+    motionTrailCache.clear();
+    return;
+  }
+  for (const key of motionTrailCache.keys()) {
+    if (key.startsWith(prefix)) motionTrailCache.delete(key);
+  }
+}
+
+function getOrCreateTrailEntry(key: string, width: number, height: number, time: number): TrailBufferEntry {
+  const rw = Math.max(1, Math.round(width));
+  const rh = Math.max(1, Math.round(height));
+  let entry = motionTrailCache.get(key);
+  if (!entry || entry.width !== rw || entry.height !== rh || Math.abs(time - entry.lastTime) > 0.35 || time < entry.lastTime - 0.02) {
+    entry = { frames: [], width: rw, height: rh, lastTime: time };
+    if (motionTrailCache.size >= MAX_TRAIL_CACHE_ENTRIES) {
+      const oldest = motionTrailCache.keys().next().value;
+      if (oldest !== undefined) motionTrailCache.delete(oldest);
+    }
+    motionTrailCache.set(key, entry);
+  }
+  return entry;
+}
+
+export function applyDirectionalMotionBlur(
+  dstCtx: CanvasRenderingContext2D,
+  src: HTMLCanvasElement,
+  width: number,
+  height: number,
+  intensity: number,
+  angleDeg = 0,
+): void {
+  const s = Math.max(0, Math.min(100, intensity)) / 100;
+  if (s <= 0.005) {
+    dstCtx.drawImage(src, 0, 0, width, height);
+    return;
+  }
+
+  const rad = ((Number.isFinite(angleDeg) ? angleDeg : 0) * Math.PI) / 180;
+  const maxDist = s * 0.065 * Math.min(width, height);
+  const dx = Math.cos(rad) * maxDist;
+  const dy = Math.sin(rad) * maxDist;
+  const passes = width >= 900 ? 10 : 7;
+
+  dstCtx.save();
+  dstCtx.setTransform(1, 0, 0, 1, 0, 0);
+  dstCtx.globalCompositeOperation = "source-over";
+  dstCtx.filter = "none";
+  dstCtx.clearRect(0, 0, width, height);
+  dstCtx.globalAlpha = 1;
+  dstCtx.drawImage(src, 0, 0, width, height);
+
+  for (let i = 1; i <= passes; i++) {
+    const f = i / passes;
+    const falloff = 1 - f * 0.65;
+    const alpha = Math.max(0.03, Math.min(0.28, (0.28 * falloff) / (passes / 3.5)));
+    dstCtx.globalAlpha = alpha;
+    dstCtx.drawImage(src, dx * f, dy * f, width, height);
+    dstCtx.drawImage(src, -dx * f, -dy * f, width, height);
+  }
+  dstCtx.restore();
+}
+
+function applyFrameTrailMotionBlur(
+  dstCtx: CanvasRenderingContext2D,
+  src: HTMLCanvasElement,
+  width: number,
+  height: number,
+  intensity: number,
+  trailLength: number,
+  trailDecay: number,
+  time: number,
+  cacheKey: string,
+): void {
+  const s = Math.max(0, Math.min(100, intensity)) / 100;
+  const maxLen = Math.max(2, Math.min(8, Math.round(Number.isFinite(trailLength) ? trailLength : 4)));
+  const decay = Math.max(0.2, Math.min(0.9, Number.isFinite(trailDecay) ? trailDecay : 0.62));
+  if (s <= 0.005 || typeof document === "undefined") {
+    dstCtx.drawImage(src, 0, 0, width, height);
+    return;
+  }
+
+  const entry = getOrCreateTrailEntry(cacheKey, width, height, time);
+  const dt = Math.abs(time - entry.lastTime);
+
+  dstCtx.save();
+  dstCtx.setTransform(1, 0, 0, 1, 0, 0);
+  dstCtx.globalCompositeOperation = "source-over";
+  dstCtx.filter = "none";
+  dstCtx.clearRect(0, 0, width, height);
+
+  // Paint historical frames oldest -> newest with exponential decay.
+  const count = entry.frames.length;
+  for (let i = 0; i < count; i++) {
+    const age = count - i; // 1 = immediately previous frame
+    const alpha = Math.max(0.02, Math.min(0.85, s * Math.pow(decay, age) * 0.92));
+    dstCtx.globalAlpha = alpha;
+    dstCtx.drawImage(entry.frames[i], 0, 0, width, height);
+  }
+
+  // Paint current frame sharply on top (slightly translucent mix so trail reads cleanly).
+  dstCtx.globalAlpha = Math.max(0.55, 1 - s * 0.28);
+  dstCtx.drawImage(src, 0, 0, width, height);
+  dstCtx.restore();
+
+  // Record a new snapshot into the ring buffer only when time actually advanced.
+  if (count === 0 || dt >= 0.012) {
+    let snap: HTMLCanvasElement;
+    if (entry.frames.length >= maxLen) {
+      snap = entry.frames.shift()!;
+    } else {
+      snap = document.createElement("canvas");
+      snap.width = entry.width;
+      snap.height = entry.height;
+    }
+    const sctx = snap.getContext("2d");
+    if (sctx) {
+      sctx.setTransform(1, 0, 0, 1, 0, 0);
+      sctx.globalAlpha = 1;
+      sctx.filter = "none";
+      sctx.clearRect(0, 0, entry.width, entry.height);
+      sctx.drawImage(src, 0, 0, entry.width, entry.height);
+      entry.frames.push(snap);
+    }
+    while (entry.frames.length > maxLen) {
+      entry.frames.shift();
+    }
+    entry.lastTime = time;
+  }
+}
+
 function ensureCanvas(existing: HTMLCanvasElement | null, w: number, h: number): HTMLCanvasElement | null {
   if (typeof document === "undefined") return null;
   const c = existing ?? document.createElement("canvas");
@@ -173,6 +315,7 @@ function applySingleEffect(
   height: number,
   fx: LayerEffect,
   time: number,
+  cacheKey?: string,
 ): void {
   const s = Math.max(0, Math.min(100, fx.intensity)) / 100;
   const minSide = Math.min(width, height);
@@ -198,6 +341,25 @@ function applySingleEffect(
         fx.centerX ?? 0.5,
         fx.centerY ?? 0.5,
       );
+      break;
+    }
+
+    case "motion-blur": {
+      if ((fx.motionBlurMode ?? "directional") === "trail") {
+        applyFrameTrailMotionBlur(
+          dstCtx,
+          src,
+          width,
+          height,
+          fx.intensity,
+          fx.trailLength ?? 4,
+          fx.trailDecay ?? 0.62,
+          time,
+          `${cacheKey ?? "global"}:${fx.id}`,
+        );
+      } else {
+        applyDirectionalMotionBlur(dstCtx, src, width, height, fx.intensity, fx.angle ?? 0);
+      }
       break;
     }
 
@@ -434,6 +596,7 @@ export function drawWithLayerEffects(
   effects: LayerEffect[] | undefined,
   time: number,
   drawContent: (targetCtx: CanvasRenderingContext2D) => void,
+  cacheKey?: string,
 ): void {
   const active = (effects ?? [])
     .filter((fx) => fx.enabled)
@@ -472,7 +635,7 @@ export function drawWithLayerEffects(
   let dstCtx = ctxB;
 
   for (const fx of active) {
-    applySingleEffect(dstCtx, src, width, height, fx, time);
+    applySingleEffect(dstCtx, src, width, height, fx, time, cacheKey);
     const prev = src;
     src = dst;
     dst = prev;

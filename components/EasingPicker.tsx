@@ -1,16 +1,16 @@
 "use client";
 
 import { useMemo } from "react";
-import { applyEasing, EASING_OPTIONS, type KeyframeEasing } from "@/lib/types";
+import { applyEasing, EASING_OPTIONS, type BezierCurve, type KeyframeEasing } from "@/lib/types";
 
-function curvePath(easing: KeyframeEasing, w = 28, h = 18): string {
+function curvePath(easing: KeyframeEasing, bezier?: BezierCurve, w = 28, h = 18): string {
   const steps = 20;
   const padY = 4;
   const usableH = h - padY * 2;
   const pts: string[] = [];
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
-    const v = applyEasing(t, easing);
+    const v = applyEasing(t, easing, bezier);
     const x = (t * w).toFixed(2);
     const y = (h - padY - v * usableH).toFixed(2);
     pts.push(`${i === 0 ? "M" : "L"}${x} ${y}`);
@@ -20,12 +20,14 @@ function curvePath(easing: KeyframeEasing, w = 28, h = 18): string {
 
 export function EasingCurveGlyph({
   easing,
+  bezier,
   className = "h-4 w-6",
 }: {
   easing: KeyframeEasing;
+  bezier?: BezierCurve;
   className?: string;
 }) {
-  const d = useMemo(() => curvePath(easing), [easing]);
+  const d = useMemo(() => curvePath(easing, bezier), [easing, bezier]);
   return (
     <svg
       viewBox="0 0 28 18"
@@ -48,11 +50,13 @@ export function EasingCurveGlyph({
 
 export default function EasingPicker({
   value = "ease-in-out",
+  bezier,
   onChange,
   label = "Easing Curve",
 }: {
   value?: KeyframeEasing;
-  onChange: (easing: KeyframeEasing) => void;
+  bezier?: BezierCurve;
+  onChange: (easing: KeyframeEasing, bezier?: BezierCurve) => void;
   label?: string;
 }) {
   return (
@@ -64,13 +68,13 @@ export default function EasingPicker({
         </span>
       </div>
       <div className="grid grid-cols-5 gap-1">
-        {EASING_OPTIONS.map((opt) => {
+        {EASING_OPTIONS.filter((opt) => opt.id !== "custom").map((opt) => {
           const active = value === opt.id;
           return (
             <button
               key={opt.id}
               type="button"
-              onClick={() => onChange(opt.id)}
+              onClick={() => onChange(opt.id, opt.bezier)}
               title={opt.label}
               className={`focus-ring flex flex-col items-center justify-center gap-0.5 rounded-md border px-1 py-1 text-[9.5px] font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
                 active
@@ -78,7 +82,7 @@ export default function EasingPicker({
                   : "border-line bg-surface text-muted hover:border-line-strong hover:text-ink"
               }`}
             >
-              <EasingCurveGlyph easing={opt.id} className="h-3.5 w-6" />
+              <EasingCurveGlyph easing={opt.id} bezier={active ? bezier : opt.bezier} className="h-3.5 w-6" />
               <span className="truncate leading-none">{opt.shortLabel}</span>
             </button>
           );
@@ -90,17 +94,23 @@ export default function EasingPicker({
 
 export function EasingSelectCompact({
   value = "ease-in-out",
+  bezier,
   onChange,
 }: {
   value?: KeyframeEasing;
-  onChange: (easing: KeyframeEasing) => void;
+  bezier?: BezierCurve;
+  onChange: (easing: KeyframeEasing, bezier?: BezierCurve) => void;
 }) {
   return (
     <div className="flex items-center gap-1.5">
-      <EasingCurveGlyph easing={value} className="h-3.5 w-6 shrink-0 text-accent" />
+      <EasingCurveGlyph easing={value} bezier={bezier} className="h-3.5 w-6 shrink-0 text-accent" />
       <select
         value={value}
-        onChange={(e) => onChange(e.target.value as KeyframeEasing)}
+        onChange={(e) => {
+          const next = e.target.value as KeyframeEasing;
+          const preset = EASING_OPTIONS.find((o) => o.id === next)?.bezier;
+          onChange(next, preset);
+        }}
         aria-label="Easing curve"
         className="focus-ring h-6 min-w-0 flex-1 rounded-md border border-line bg-surface px-1.5 text-[10px] font-semibold text-ink cursor-pointer"
       >

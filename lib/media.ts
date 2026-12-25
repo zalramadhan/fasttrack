@@ -21,7 +21,7 @@ async function optionalAuthHeaders(): Promise<Record<string, string>> {
   }
 }
 
-export async function uploadMedia(file: File, kind: "video" | "audio"): Promise<MediaAsset> {
+export async function uploadMedia(file: File, kind: "video" | "audio" | "image"): Promise<MediaAsset> {
   const form = new FormData();
   form.set("file", file);
   form.set("kind", kind);
@@ -77,5 +77,20 @@ export function probeAudio(url: string): Promise<number> {
       audio.removeAttribute("src");
     };
     audio.onerror = () => resolve(0);
+  });
+}
+
+export function probeImage(url: string): Promise<{ width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      resolve({
+        width: img.naturalWidth || 1080,
+        height: img.naturalHeight || 1080,
+      });
+    };
+    img.onerror = () => reject(new Error("Gambar tidak bisa dibaca browser."));
+    img.src = url;
   });
 }

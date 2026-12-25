@@ -9,7 +9,7 @@ import {
   type TransformKeyframe,
 } from "@/lib/types";
 import { clamp, formatTime, uid } from "@/lib/format";
-import EasingPicker from "./EasingPicker";
+import EasingGraphEditor from "./EasingGraphEditor";
 import MotionPresetPicker from "./MotionPresetPicker";
 import {
   buildMotionKeyframes,
@@ -239,12 +239,27 @@ export default function TransformKeyframeControl({
         />
       </div>
 
-      {/* Easing curve picker when keyframes exist */}
+      {/* Interactive Easing Graph Editor below keyframe inspector */}
       {activeKf && (
         <div className="border-t border-line pt-2.5">
-          <EasingPicker
-            value={activeKf.easing ?? "ease-in-out"}
-            onChange={(easing: KeyframeEasing) => upsertAtCurrent({ easing })}
+          <EasingGraphEditor
+            easing={activeKf.easing ?? "ease-in-out"}
+            bezier={activeKf.bezier}
+            segmentLabel={
+              prevKf
+                ? `${formatTime(prevKf.time, true)} → ${formatTime(activeKf.time, true)}`
+                : formatTime(activeKf.time, true)
+            }
+            onChange={(easing: KeyframeEasing, bezier) =>
+              upsertAtCurrent({ easing, bezier })
+            }
+            onApplyAll={(easing, bezier) =>
+              onChange(
+                sortTransformKeyframes(
+                  sorted.map((kf) => ({ ...kf, easing, bezier })),
+                ),
+              )
+            }
           />
         </div>
       )}

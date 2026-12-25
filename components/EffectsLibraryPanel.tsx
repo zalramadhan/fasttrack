@@ -10,6 +10,7 @@ import {
   snapshotEffectKeyframe,
   sortEffectKeyframes,
   type AdjustmentLayer,
+  type BezierCurve,
   type Clip,
   type EffectKeyframe,
   type FreeVideoClip,
@@ -18,6 +19,7 @@ import {
   type LayerEffect,
   type LayerEffectCategory,
   type LayerEffectType,
+  type MotionBlurMode,
   type PosterizeFps,
   type RadialBlurMode,
   type TextLayer,
@@ -38,6 +40,7 @@ import {
 } from "lucide-react";
 import { ColorField, Panel, SliderField } from "./ui";
 import { EasingSelectCompact } from "./EasingPicker";
+import EasingGraphEditor from "./EasingGraphEditor";
 
 export type EffectTargetKind = "clip" | "extraVideo" | "overlay" | "text" | "adjustment";
 
@@ -236,7 +239,12 @@ export default function EffectsLibraryPanel({
 
   function updateEffectNumericParam(
     fx: LayerEffect,
-    paramPatch: Partial<Pick<EffectKeyframe, "intensity" | "centerX" | "centerY" | "speed" | "levels">>,
+    paramPatch: Partial<
+      Pick<
+        EffectKeyframe,
+        "intensity" | "centerX" | "centerY" | "angle" | "trailLength" | "trailDecay" | "speed" | "levels"
+      >
+    >,
   ) {
     const sorted = sortEffectKeyframes(fx.keyframes);
     if (!sorted.length) {
@@ -272,10 +280,15 @@ export default function EffectsLibraryPanel({
     updateEffect(fx.id, { keyframes: sortEffectKeyframes([...sorted, snap]) });
   }
 
-  function updateEffectKeyframeEasing(fx: LayerEffect, kfId: string, easing: KeyframeEasing) {
+  function updateEffectKeyframeEasing(
+    fx: LayerEffect,
+    kfId: string,
+    easing: KeyframeEasing,
+    bezier?: BezierCurve,
+  ) {
     const sorted = sortEffectKeyframes(fx.keyframes);
     updateEffect(fx.id, {
-      keyframes: sorted.map((kf) => (kf.id === kfId ? { ...kf, easing } : kf)),
+      keyframes: sorted.map((kf) => (kf.id === kfId ? { ...kf, easing, bezier } : kf)),
     });
   }
 
@@ -443,6 +456,63 @@ export default function EffectsLibraryPanel({
                       suffix="%"
                     />
 
+                    {fx.type === "motion-blur" && (
+                      <div className="space-y-2 border-t border-line/70 pt-2">
+                        <div className="grid grid-cols-2 gap-1 rounded-md border border-line bg-surface p-0.5">
+                          {(
+                            [
+                              { id: "directional", label: "Directional" },
+                              { id: "trail", label: "Frame Trail" },
+                            ] as { id: MotionBlurMode; label: string }[]
+                          ).map((mode) => (
+                            <button
+                              key={mode.id}
+                              type="button"
+                              onClick={() => updateEffect(fx.id, { motionBlurMode: mode.id })}
+                              className={`focus-ring h-6 rounded text-[10px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                                (fx.motionBlurMode ?? "directional") === mode.id
+                                  ? "bg-accent text-accent-ink"
+                                  : "text-muted hover:text-ink"
+                              }`}
+                            >
+                              {mode.label}
+                            </button>
+                          ))}
+                        </div>
+                        {(fx.motionBlurMode ?? "directional") === "directional" ? (
+                          <SliderField
+                            label="Sudut"
+                            value={Math.round(sampledFx.angle ?? 0)}
+                            min={0}
+                            max={360}
+                            step={1}
+                            onChange={(angle) => updateEffectNumericParam(fx, { angle })}
+                            suffix="°"
+                          />
+                        ) : (
+                          <div className="grid grid-cols-2 gap-2">
+                            <SliderField
+                              label="Trail Frame"
+                              value={Math.round(sampledFx.trailLength ?? 4)}
+                              min={2}
+                              max={8}
+                              step={1}
+                              onChange={(trailLength) => updateEffectNumericParam(fx, { trailLength })}
+                            />
+                            <SliderField
+                              label="Decay"
+                              value={Math.round((sampledFx.trailDecay ?? 0.62) * 100)}
+                              min={20}
+                              max={90}
+                              step={1}
+                              onChange={(v) => updateEffectNumericParam(fx, { trailDecay: v / 100 })}
+                              suffix="%"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {fx.type === "radial-blur" && (
                       <div className="space-y-2 border-t border-line/70 pt-2">
                         <div className="grid grid-cols-2 gap-1 rounded-md border border-line bg-surface p-0.5">
@@ -549,11 +619,37 @@ export default function EffectsLibraryPanel({
                             <div className="min-w-0 flex-1">
                               <EasingSelectCompact
                                 value={activeKf.easing ?? "ease-in-out"}
-                                onChange={(easing) => updateEffectKeyframeEasing(fx, activeKf.id, easing)}
+                                bezier={activeKf.bezier}
+                                onChange={(easing, bezier) =>
+                                  updateEffectKeyframeEasing(fx, activeKf.id, easing, bezier)
+                                }
                               />
                             </div>
                           )}
                         </div>
+                        {activeKf && (
+                          <div className="border-t border-line/70 pt-2">
+                            <EasingGraphEditor
+                              compact
+                              label="Easing Efek"
+                              easing={activeKf.easing ?? "ease-in-out"}
+                              bezier={activeKf.bezier}
+                              segmentLabel={
+                                prevKf
+                                  ? `${formatTime(prevKf.time, true)} → ${formatTime(activeKf.time, true)}`
+                                  : formatTime(activeKf.time, true)
+                              }
+                              onChange={(easing, bezier) =>
+                                updateEffectKeyframeEasing(fx, activeKf.id, easing, bezier)
+                              }
+                              onApplyAll={(easing, bezier) =>
+                                updateEffect(fx.id, {
+                                  keyframes: sortedKfs.map((k) => ({ ...k, easing, bezier })),
+                                })
+                              }
+                            />
+                          </div>
+                        )}
                         <div className="flex flex-wrap gap-1">
                           {sortedKfs.map((kf) => {
                             const isAt = Math.abs(kf.time - safeTargetTime) <= KF_TOL;
