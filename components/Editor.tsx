@@ -8,16 +8,17 @@ import TransitionPanel from "./TransitionPanel";
 import VideoFramePanel from "./VideoFramePanel";
 import TextPanel from "./TextPanel";
 import OverlayPanel from "./OverlayPanel";
-import ExportPanel, { type ExportUIState } from "./ExportPanel";
+import ExportPanel, { bitrateForQuality, type ExportQuality, type ExportUIState } from "./ExportPanel";
+import { exportVideo, type ExportCodec, type ExportFormat, type GifExportOptions } from "@/lib/export-client";
 import StudioTimeline, { type StudioSelection } from "./StudioTimeline";
 import StudioInspector from "./StudioInspector";
 import ShortcutsModal from "./ShortcutsModal";
 import EffectsLibraryPanel, { type EffectTargetKind } from "./EffectsLibraryPanel";
-import { Sparkles } from "lucide-react";
+import AiToolsPanel, { type AiToolSubTab } from "./AiToolsPanel";
+import { Sparkles, Wand2 } from "lucide-react";
 import { clamp, formatTime, uid } from "@/lib/format";
 import { ensureFont } from "@/lib/fonts";
 import { probeImage, probeVideo, uploadMedia } from "@/lib/media";
-import { exportVideo } from "@/lib/export-client";
 import { CARD_TEMPLATES, type CardTemplate } from "@/lib/presets";
 import {
   buildTimeline,
@@ -61,7 +62,6 @@ import {
   type PosterizeFps,
   type PresetSoundRef,
   type PreviewQuality,
-  type PublicUser,
   type SavedPreset,
   type SavedProject,
   type SfxBookmark,
@@ -73,19 +73,13 @@ import {
   type TrackDescriptor,
   type VideoFrame,
 } from "@/lib/types";
-import { VALIDATION_LIMITS } from "@/lib/firebase/validation";
 import {
-  deleteCloudPreset,
-  deleteCloudSfxBookmark,
-  listCloudPresets,
-  listCloudSfxBookmarks,
   readLocalSavedPresets,
   readLocalSfxBookmarks,
-  saveCloudPreset,
-  saveCloudSfxBookmark,
+  VALIDATION_LIMITS,
   writeLocalSavedPresets,
   writeLocalSfxBookmarks,
-} from "@/lib/firebase/data";
+} from "@/lib/local-store";
 import {
   AlertIcon,
   CopyIcon,
@@ -115,7 +109,6 @@ import {
 } from "./icons";
 import ThemeToggle from "./ThemeToggle";
 import LanguageToggle from "./LanguageToggle";
-import AccountMenu from "./AccountMenu";
 import OnboardingTutorial from "./OnboardingTutorial";
 import { Wordmark } from "./Logo";
 import { useI18n, type MessageKey } from "@/lib/i18n";
@@ -155,7 +148,7 @@ type HistorySnapshot = {
   sfxMuted?: boolean;
 };
 
-type ToolTab = "media" | "text" | "stickers" | "effects" | "templates" | "transitions" | "audio" | "frame";
+type ToolTab = "media" | "text" | "stickers" | "effects" | "ai" | "templates" | "transitions" | "audio" | "frame";
 type MobileSheet = ToolTab | "inspector" | null;
 
 const MAX_HISTORY = 40;
@@ -170,6 +163,7 @@ const TOOL_ITEMS: {
   { id: "text", labelKey: "studio.toolText", icon: TypeIcon },
   { id: "stickers", labelKey: "studio.toolStickers", icon: StickerIcon },
   { id: "effects", labelKey: "studio.toolEffects", icon: Sparkles },
+  { id: "ai", labelKey: "studio.toolAi", icon: Wand2 },
   { id: "templates", labelKey: "studio.toolTemplates", icon: TemplateIcon },
   { id: "transitions", labelKey: "studio.toolTransitions", icon: TransitionIcon },
   { id: "audio", labelKey: "studio.toolAudio", icon: MusicIcon },
@@ -203,29 +197,19 @@ function makeLayer(start: number, end: number, text: string): TextLayer {
 }
 
 type Props = {
-  user: PublicUser | null;
-  /** First video handed over by the entry screen. */
-  bootAsset?: MediaAsset | null;
-  /** Project restored from the user's saved slot. */
+  /** Project restored from browser localStorage. */
   initialProject?: SavedProject | null;
   /** Error from the queued source that was handed over before the editor opened. */
   initialError?: string | null;
-  shopeeUrl?: string;
   onSaveProject: (project: SavedProject) => Promise<void>;
-  getIdToken: () => Promise<string | null>;
 };
 
 export default function Editor({
-  user,
-  bootAsset,
   initialProject,
   initialError,
-  shopeeUrl = "",
   onSaveProject,
-  getIdToken,
 }: Props) {
   const { t, errorText, lang } = useI18n();
-  const isPaid = user?.plan === "lifetime";
   const saved = initialProject ?? null;
 
   const [clips, setClips] = useState<Clip[]>(() => saved?.clips ?? []);
@@ -275,6 +259,7 @@ export default function Editor({
     return null;
   });
   const [activeTool, setActiveTool] = useState<ToolTab>("media");
+  const [aiSubTab, setAiSubTab] = useState<AiToolSubTab>("bg");
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -283,14 +268,34 @@ export default function Editor({
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(() => saved?.time ?? 0);
   const [resolution, setResolution] = useState<360 | 720 | 1080>(() =>
-    isPaid ? (saved?.resolution ?? 1080) : 720,
+    saved?.resolution === 720 ? 720 : 1080,
   );
   const [fps, setFps] = useState<30 | 60>(() => (saved?.fps === 60 ? 60 : 30));
   const [exportName, setExportName] = useState<string>(() => saved?.exportName ?? "");
+  const [exportFormat, setExportFormat] = useState<ExportFormat>("auto");
+  const [exportCodec, setExportCodec] = useState<ExportCodec>("auto");
+  const [gifOptions, setGifOptions] = useState<GifExportOptions>({ width: 480, fps: 12 });
+  const clipboardRef = useRef<
+    | { kind: "clip"; item: Clip }
+    | { kind: "text"; item: TextLayer }
+    | { kind: "overlay"; item: ImageOverlay }
+    | { kind: "sfx"; item: SfxClip }
+    | { kind: "adjustment"; item: AdjustmentLayer }
+    | { kind: "extraVideo"; item: FreeVideoClip }
+    | null
+  >(null);
+  const [timelineZoomCmd, setTimelineZoomCmd] = useState<{
+    id: number;
+    action: "in" | "out" | "fit";
+  } | null>(null);
+  const [openAutoCaptionSignal, setOpenAutoCaptionSignal] = useState(0);
+  const triggerTimelineZoom = useCallback((action: "in" | "out" | "fit") => {
+    setTimelineZoomCmd({ id: Date.now() + Math.random(), action });
+  }, []);
   const [previewQuality, setPreviewQuality] = useState<PreviewQuality>(
     () => saved?.previewQuality ?? "full",
   );
-  const [quality, setQuality] = useState<"standard" | "high">(
+  const [quality, setQuality] = useState<ExportQuality>(
     () => saved?.quality ?? "standard",
   );
   const [step] = useState<EditorStep>(() => saved?.step ?? "trim");
@@ -308,11 +313,6 @@ export default function Editor({
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [mobileMenu, setMobileMenu] = useState(false);
-  const hasShopeeLink = Boolean(shopeeUrl.trim());
-  const [shopeeUnlock, setShopeeUnlock] = useState<"locked" | "checking" | "ready">(
-    isPaid || !hasShopeeLink ? "ready" : "locked",
-  );
-  const [shopeeCountdown, setShopeeCountdown] = useState(5);
   const [sampleBusy, setSampleBusy] = useState(false);
   const [autoSavedNotice, setAutoSavedNotice] = useState(false);
   const [expiredIds, setExpiredIds] = useState<Set<string>>(() => new Set());
@@ -322,7 +322,6 @@ export default function Editor({
   const [confirmReset, setConfirmReset] = useState(false);
 
   const saveNoticeTimer = useRef<number | null>(null);
-  const shopeeTimer = useRef<number | null>(null);
   const resetTimerRef = useRef<number | null>(null);
   const shortcutToastTimerRef = useRef<number | null>(null);
   const handleSaveRef = useRef<() => Promise<void>>(async () => {});
@@ -395,7 +394,7 @@ export default function Editor({
   const mainTimeline = useMemo(() => buildTimeline(clips), [clips]);
   const mainDuration = useMemo(() => timelineDuration(mainTimeline), [mainTimeline]);
   const exportSize = outputSize(ratio, resolution);
-  const bitrateMbps = isPaid ? (quality === "high" ? 12 : 7) : 2;
+  const bitrateMbps = bitrateForQuality(quality);
 
   const updateSelection = useCallback((next: StudioSelection) => {
     setSelection((prev) => {
@@ -430,18 +429,8 @@ export default function Editor({
   }, []);
 
   useEffect(() => {
-    if (!isPaid && resolution !== 720) setResolution(720);
-    else if (isPaid && resolution === 360) setResolution(720);
-  }, [isPaid, resolution]);
-
-  useEffect(
-    () => () => {
-      if (shopeeTimer.current !== null) {
-        window.clearInterval(shopeeTimer.current);
-      }
-    },
-    [],
-  );
+    if (resolution === 360) setResolution(720);
+  }, [resolution]);
 
   useEffect(() => {
     void ensureFont("Inter", 400);
@@ -544,48 +533,16 @@ export default function Editor({
     }
   }, [activeClips, layers, overlays, adjustmentLayers, sfxClips, extraVideoClips, music, selection, updateSelection]);
 
-  // Load saved text+animation+sound presets (Cloud Firestore when signed in, localStorage for guests).
+  // Load saved text+animation+sound presets from localStorage.
   useEffect(() => {
-    let cancelled = false;
-    if (!user?.id) {
-      setSavedPresets(readLocalSavedPresets());
-      setPresetsLoading(false);
-      return;
-    }
-    setPresetsLoading(true);
-    void listCloudPresets(user.id)
-      .then((list) => {
-        if (!cancelled) setSavedPresets(list);
-      })
-      .catch(() => {
-        if (!cancelled) setSavedPresets(readLocalSavedPresets());
-      })
-      .finally(() => {
-        if (!cancelled) setPresetsLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [user?.id]);
+    setSavedPresets(readLocalSavedPresets());
+    setPresetsLoading(false);
+  }, []);
 
-  // Load bookmarked SFX collection (Cloud Firestore when signed in, localStorage fallback for guests).
+  // Load bookmarked SFX collection from localStorage.
   useEffect(() => {
-    let cancelled = false;
-    if (!user?.id) {
-      setSfxBookmarks(readLocalSfxBookmarks());
-      return;
-    }
-    void listCloudSfxBookmarks(user.id)
-      .then((list) => {
-        if (!cancelled) setSfxBookmarks(list);
-      })
-      .catch(() => {
-        if (!cancelled) setSfxBookmarks(readLocalSfxBookmarks());
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [user?.id]);
+    setSfxBookmarks(readLocalSfxBookmarks());
+  }, []);
 
   // Keep Effect Library target aligned with the user's latest timeline selection.
   useEffect(() => {
@@ -596,74 +553,7 @@ export default function Editor({
     else if (selection?.kind === "clip") setEffectTargetKind("clip");
   }, [selection]);
 
-  // Quietly detect expired temporary local media files via HEAD requests.
-  useEffect(() => {
-    const idsToCheck: string[] = [];
-    for (const clip of clips) {
-      if (clip.nestedId) continue;
-      if (!checkedMediaIdsRef.current.has(clip.asset.id)) {
-        checkedMediaIdsRef.current.add(clip.asset.id);
-        idsToCheck.push(clip.asset.id);
-      }
-    }
-    for (const seq of Object.values(nestedSequences)) {
-      for (const inner of seq.clips) {
-        if (!checkedMediaIdsRef.current.has(inner.asset.id)) {
-          checkedMediaIdsRef.current.add(inner.asset.id);
-          idsToCheck.push(inner.asset.id);
-        }
-      }
-    }
-    if (music && !checkedMediaIdsRef.current.has(music.id)) {
-      checkedMediaIdsRef.current.add(music.id);
-      idsToCheck.push(music.id);
-    }
-    for (const sfx of sfxClips) {
-      if (!checkedMediaIdsRef.current.has(sfx.asset.id)) {
-        checkedMediaIdsRef.current.add(sfx.asset.id);
-        idsToCheck.push(sfx.asset.id);
-      }
-    }
-    if (!idsToCheck.length) return;
-
-    let cancelled = false;
-    void (async () => {
-      const missing: string[] = [];
-      await Promise.all(
-        idsToCheck.map(async (id) => {
-          try {
-            const res = await fetch(`/api/media/${encodeURIComponent(id)}`, {
-              method: "HEAD",
-              cache: "no-store",
-            });
-            if (res.status === 404 || res.status === 410) {
-              missing.push(id);
-            }
-          } catch {
-            // Network hiccups shouldn't falsely flag media as expired.
-          }
-        }),
-      );
-      if (cancelled || !missing.length) return;
-      setExpiredIds((prev) => {
-        let added = false;
-        for (const id of missing) {
-          if (!prev.has(id)) {
-            added = true;
-            break;
-          }
-        }
-        if (!added) return prev;
-        const next = new Set(prev);
-        for (const id of missing) next.add(id);
-        return next;
-      });
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [clips, nestedSequences, music, sfxClips]);
+  // Media files live directly in browser object URLs; no server HEAD expiry checks needed.
 
   const editableSnapshotJson = useMemo(() => {
     const snapshot: HistorySnapshot = {
@@ -1041,8 +931,16 @@ export default function Editor({
   );
 
   const batchAddLayers = useCallback(
-    (items: { text: string; start: number; end: number }[]) => {
+    (
+      items: { text: string; start: number; end: number }[],
+      stylePatch?: Partial<TextLayer>,
+      options?: { replaceExisting?: boolean },
+    ) => {
       if (!items.length) return;
+      if (stylePatch?.fontFamily) {
+        void ensureFont(stylePatch.fontFamily, stylePatch.fontWeight ?? 700);
+      }
+      const batchId = stylePatch ? "auto-caption" : undefined;
       const created: TextLayer[] = items.map((item) => ({
         ...makeLayer(item.start, item.end, item.text),
         fontSize: 64,
@@ -1051,9 +949,17 @@ export default function Editor({
         bgOpacity: 0.62,
         bgPadding: 20,
         bgRadius: 16,
+        ...(stylePatch ?? {}),
+        ...(batchId ? { captionBatchId: batchId } : {}),
       }));
-      setLayers((prev) => [...prev, ...created]);
+      setLayers((prev) => {
+        const base = options?.replaceExisting
+          ? prev.filter((layer) => !layer.captionBatchId)
+          : prev;
+        return [...base, ...created];
+      });
       updateSelection({ kind: "text", id: created[0].id });
+      setTime(created[0].start);
       setExportState(initialState);
     },
     [updateSelection],
@@ -1541,6 +1447,164 @@ export default function Editor({
     setExportState(initialState);
   }, []);
 
+  const copySelected = useCallback((): string | null => {
+    const sel = selectionRef.current;
+    if (!sel) return null;
+    const clone = <T,>(v: T): T =>
+      typeof structuredClone === "function"
+        ? structuredClone(v)
+        : (JSON.parse(JSON.stringify(v)) as T);
+
+    const isId = lang === "id";
+    if (sel.kind === "clip") {
+      const target = clipsRef.current.find((c) => c.key === sel.key);
+      if (!target) return null;
+      clipboardRef.current = { kind: "clip", item: clone(target) };
+      return isId ? "Klip disalin" : "Clip copied";
+    }
+    if (sel.kind === "text") {
+      const target = layers.find((l) => l.id === sel.id);
+      if (!target) return null;
+      clipboardRef.current = { kind: "text", item: clone(target) };
+      return isId ? "Teks disalin" : "Text copied";
+    }
+    if (sel.kind === "overlay") {
+      const target = overlays.find((o) => o.id === sel.id);
+      if (!target) return null;
+      clipboardRef.current = { kind: "overlay", item: clone(target) };
+      return isId ? "Overlay disalin" : "Overlay copied";
+    }
+    if (sel.kind === "sfx") {
+      const target = sfxClips.find((s) => s.id === sel.id);
+      if (!target) return null;
+      clipboardRef.current = { kind: "sfx", item: clone(target) };
+      return isId ? "SFX/VO disalin" : "SFX/VO copied";
+    }
+    if (sel.kind === "adjustment") {
+      const target = adjustmentLayers.find((a) => a.id === sel.id);
+      if (!target) return null;
+      clipboardRef.current = { kind: "adjustment", item: clone(target) };
+      return isId ? "Adjustment disalin" : "Adjustment copied";
+    }
+    if (sel.kind === "extraVideo") {
+      const target = extraVideoClips.find((f) => f.id === sel.id);
+      if (!target) return null;
+      clipboardRef.current = { kind: "extraVideo", item: clone(target) };
+      return isId ? "Video tambahan disalin" : "Overlay video copied";
+    }
+    return null;
+  }, [adjustmentLayers, extraVideoClips, lang, layers, overlays, sfxClips]);
+
+  const pasteAtPlayhead = useCallback((): string | null => {
+    const entry = clipboardRef.current;
+    if (!entry) return null;
+    const isId = lang === "id";
+    const at = Math.max(0, Math.round(timeRef.current * 100) / 100);
+    const maxDur = Math.max(1, totalDuration);
+
+    if (entry.kind === "clip") {
+      const newKey = uid("clip");
+      const copy: Clip = { ...entry.item, key: newKey };
+      setClips((prev) => {
+        const next = [...prev];
+        const tl = buildTimeline(prev);
+        const curIdx = tl.length ? timelineIndexAt(tl, timeRef.current) : -1;
+        next.splice(curIdx >= 0 ? curIdx + 1 : next.length, 0, copy);
+        return next;
+      });
+      setExportState(initialState);
+      updateSelection({ kind: "clip", key: newKey });
+      return isId ? "Klip ditempel" : "Clip pasted";
+    }
+    if (entry.kind === "text") {
+      const dur = Math.max(0.4, entry.item.end - entry.item.start);
+      const start = Math.min(at, Math.max(0, maxDur - 0.3));
+      const end = Math.round((start + dur) * 100) / 100;
+      const delta = start - entry.item.start;
+      const newId = uid("layer");
+      const copy: TextLayer = {
+        ...entry.item,
+        id: newId,
+        start,
+        end,
+        keyframes: entry.item.keyframes?.map((kf) => ({
+          ...kf,
+          id: uid("kf"),
+          time: Math.max(0, Math.round((kf.time + delta) * 100) / 100),
+        })),
+      };
+      setLayers((prev) => [...prev, copy]);
+      setExportState(initialState);
+      updateSelection({ kind: "text", id: newId });
+      return isId ? `Teks ditempel di ${formatTime(start, true)}` : `Text pasted at ${formatTime(start, true)}`;
+    }
+    if (entry.kind === "overlay") {
+      const dur = Math.max(0.4, entry.item.end - entry.item.start);
+      const start = Math.min(at, Math.max(0, maxDur - 0.3));
+      const end = Math.round((start + dur) * 100) / 100;
+      const delta = start - entry.item.start;
+      const newId = uid("ov");
+      const copy: ImageOverlay = {
+        ...entry.item,
+        id: newId,
+        start,
+        end,
+        keyframes: entry.item.keyframes?.map((kf) => ({
+          ...kf,
+          id: uid("kf"),
+          time: Math.max(0, Math.round((kf.time + delta) * 100) / 100),
+        })),
+      };
+      setOverlays((prev) => [...prev, copy]);
+      setExportState(initialState);
+      updateSelection({ kind: "overlay", id: newId });
+      return isId ? `Overlay ditempel di ${formatTime(start, true)}` : `Overlay pasted at ${formatTime(start, true)}`;
+    }
+    if (entry.kind === "sfx") {
+      const newId = uid("sfx");
+      const start = Math.min(at, Math.max(0, maxDur - 0.2));
+      const copy: SfxClip = {
+        ...entry.item,
+        id: newId,
+        start,
+      };
+      setSfxClips((prev) => [...prev, copy]);
+      setExportState(initialState);
+      updateSelection({ kind: "sfx", id: newId });
+      return isId ? `SFX/VO ditempel di ${formatTime(start, true)}` : `SFX/VO pasted at ${formatTime(start, true)}`;
+    }
+    if (entry.kind === "adjustment") {
+      const dur = Math.max(0.4, entry.item.end - entry.item.start);
+      const start = Math.min(at, Math.max(0, maxDur - 0.3));
+      const end = Math.round((start + dur) * 100) / 100;
+      const newId = uid("adj");
+      const copy: AdjustmentLayer = {
+        ...entry.item,
+        id: newId,
+        start,
+        end,
+      };
+      setAdjustmentLayers((prev) => [...prev, copy]);
+      setExportState(initialState);
+      updateSelection({ kind: "adjustment", id: newId });
+      return isId ? `Adjustment ditempel di ${formatTime(start, true)}` : `Adjustment pasted at ${formatTime(start, true)}`;
+    }
+    if (entry.kind === "extraVideo") {
+      const newId = uid("fv");
+      const start = Math.min(at, Math.max(0, maxDur - 0.2));
+      const copy: FreeVideoClip = {
+        ...entry.item,
+        id: newId,
+        start,
+      };
+      setExtraVideoClips((prev) => [...prev, copy]);
+      setExportState(initialState);
+      updateSelection({ kind: "extraVideo", id: newId });
+      return isId ? `Video ditempel di ${formatTime(start, true)}` : `Video pasted at ${formatTime(start, true)}`;
+    }
+    return null;
+  }, [lang, totalDuration, updateSelection]);
+
   const duplicateSelected = useCallback(() => {
     const sel = selectionRef.current;
     if (sel?.kind === "clip") duplicateClip(sel.key);
@@ -1792,7 +1856,7 @@ export default function Editor({
         name: name.trim().slice(0, 40),
         createdAt: now,
         updatedAt: now,
-        ownerId: user?.id ?? "local",
+        ownerId: "local",
         includesText: includeText,
         includesAnimation: includeAnimation,
         includesSound: Boolean(sound),
@@ -1831,29 +1895,16 @@ export default function Editor({
         sound: sound ?? undefined,
       };
 
-      if (user?.id) {
-        try {
-          await saveCloudPreset(user.id, preset);
-        } catch {
-          setError(lang === "id" ? "Gagal menyimpan preset ke cloud." : "Failed to save preset to cloud.");
-          return;
-        }
-      } else {
-        const nextLocal = [preset, ...savedPresets].slice(0, 100);
-        writeLocalSavedPresets(nextLocal);
-      }
-      setSavedPresets((prev) => [preset, ...prev.filter((p) => p.id !== preset.id)].slice(0, 100));
+      const nextLocal = [preset, ...savedPresets.filter((p) => p.id !== preset.id)].slice(0, 100);
+      writeLocalSavedPresets(nextLocal);
+      setSavedPresets(nextLocal);
       showShortcutToastRef.current(
-        user?.id
-          ? lang === "id"
-            ? `Preset "${preset.name}" tersimpan ke Cloud`
-            : `Saved "${preset.name}" to Cloud`
-          : lang === "id"
-            ? `Preset "${preset.name}" tersimpan lokal`
-            : `Saved "${preset.name}" locally`,
+        lang === "id"
+          ? `Preset "${preset.name}" tersimpan lokal`
+          : `Saved "${preset.name}" locally`,
       );
     },
-    [lang, savedPresets, user?.id],
+    [lang, savedPresets],
   );
 
   const handleApplyPreset = useCallback(
@@ -1898,17 +1949,7 @@ export default function Editor({
 
       if (preset.sound) {
         const s = preset.sound;
-        let exists = true;
-        try {
-          const res = await fetch(`/api/media/${encodeURIComponent(s.assetId)}`, {
-            method: "HEAD",
-            cache: "no-store",
-          });
-          if (res.status === 404 || res.status === 410) exists = false;
-        } catch {
-          exists = true;
-        }
-        if (!exists) {
+        if (!s.url) {
           showShortcutToastRef.current(
             lang === "id"
               ? "Preset diterapkan · File SFX tidak tersedia di perangkat ini"
@@ -1921,7 +1962,7 @@ export default function Editor({
           asset: {
             id: s.assetId,
             name: s.label,
-            url: s.url || `/api/media/${encodeURIComponent(s.assetId)}`,
+            url: s.url,
             kind: "audio",
             duration: s.duration,
           },
@@ -1958,35 +1999,20 @@ export default function Editor({
       const existing = savedPresets.find((p) => p.id === id);
       if (!existing) return;
       const updated: SavedPreset = { ...existing, name: clean, updatedAt: Date.now() };
-      setSavedPresets((prev) => prev.map((p) => (p.id === id ? updated : p)));
-      if (user?.id) {
-        try {
-          await saveCloudPreset(user.id, updated);
-        } catch {
-          setError(lang === "id" ? "Gagal mengganti nama preset." : "Failed to rename preset.");
-        }
-      } else {
-        writeLocalSavedPresets(savedPresets.map((p) => (p.id === id ? updated : p)));
-      }
+      const next = savedPresets.map((p) => (p.id === id ? updated : p));
+      setSavedPresets(next);
+      writeLocalSavedPresets(next);
     },
-    [lang, savedPresets, user?.id],
+    [savedPresets],
   );
 
   const handleDeletePreset = useCallback(
     async (id: string) => {
       const next = savedPresets.filter((p) => p.id !== id);
       setSavedPresets(next);
-      if (user?.id) {
-        try {
-          await deleteCloudPreset(user.id, id);
-        } catch {
-          setError(lang === "id" ? "Gagal menghapus preset." : "Failed to delete preset.");
-        }
-      } else {
-        writeLocalSavedPresets(next);
-      }
+      writeLocalSavedPresets(next);
     },
-    [lang, savedPresets, user?.id],
+    [savedPresets],
   );
 
   const handleToggleSfxBookmark = useCallback(
@@ -2007,21 +2033,13 @@ export default function Editor({
       if (existing) {
         const next = sfxBookmarks.filter((b) => b.id !== existing.id);
         setSfxBookmarks(next);
-        if (user?.id) {
-          try {
-            await deleteCloudSfxBookmark(user.id, existing.id);
-          } catch {
-            setError(lang === "id" ? "Gagal menghapus bookmark SFX." : "Failed to remove SFX bookmark.");
-          }
-        } else {
-          writeLocalSfxBookmarks(next);
-        }
+        writeLocalSfxBookmarks(next);
         return;
       }
 
       const created: SfxBookmark = {
         id: uid("bm"),
-        ownerId: user?.id ?? "local",
+        ownerId: "local",
         label: input.label.slice(0, 60) || "SFX",
         category: input.category,
         source: input.source,
@@ -2032,37 +2050,20 @@ export default function Editor({
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
-      const optimistic = [created, ...sfxBookmarks].slice(0, 100);
-      setSfxBookmarks(optimistic);
-      if (user?.id) {
-        try {
-          const savedBm = await saveCloudSfxBookmark(user.id, created);
-          setSfxBookmarks((prev) => prev.map((b) => (b.id === created.id ? savedBm : b)));
-        } catch {
-          setError(lang === "id" ? "Gagal menyimpan bookmark SFX ke cloud." : "Failed to save SFX bookmark.");
-        }
-      } else {
-        writeLocalSfxBookmarks(optimistic);
-      }
+      const next = [created, ...sfxBookmarks].slice(0, 100);
+      setSfxBookmarks(next);
+      writeLocalSfxBookmarks(next);
     },
-    [lang, sfxBookmarks, user?.id],
+    [sfxBookmarks],
   );
 
   const handleDeleteSfxBookmark = useCallback(
     async (id: string) => {
       const next = sfxBookmarks.filter((b) => b.id !== id);
       setSfxBookmarks(next);
-      if (user?.id) {
-        try {
-          await deleteCloudSfxBookmark(user.id, id);
-        } catch {
-          setError(lang === "id" ? "Gagal menghapus bookmark SFX." : "Failed to delete SFX bookmark.");
-        }
-      } else {
-        writeLocalSfxBookmarks(next);
-      }
+      writeLocalSfxBookmarks(next);
     },
-    [lang, sfxBookmarks, user?.id],
+    [sfxBookmarks],
   );
 
   const updateExtraVideoKeyframeTime = useCallback(
@@ -2246,6 +2247,18 @@ export default function Editor({
           } else if (splitStatus.reason) {
             showShortcutToast(splitStatus.reason);
           }
+        } else if (lowerKey === "c") {
+          const msg = copySelected();
+          if (msg) {
+            event.preventDefault();
+            showShortcutToast(msg);
+          }
+        } else if (lowerKey === "v") {
+          if (clipboardRef.current) {
+            event.preventDefault();
+            const msg = pasteAtPlayhead();
+            if (msg) showShortcutToast(msg);
+          }
         } else if (lowerKey === "d") {
           const sel = selectionRef.current;
           if (!sel || sel.kind === "music") return;
@@ -2258,6 +2271,15 @@ export default function Editor({
           } else {
             showShortcutToast(isId ? "Overlay diduplikat" : "Overlay duplicated");
           }
+        } else if (event.key === "=" || event.key === "+") {
+          event.preventDefault();
+          triggerTimelineZoom("in");
+        } else if (event.key === "-") {
+          event.preventDefault();
+          triggerTimelineZoom("out");
+        } else if (event.key === "0") {
+          event.preventDefault();
+          triggerTimelineZoom("fit");
         }
         return;
       }
@@ -2398,6 +2420,16 @@ export default function Editor({
         addLayerRef.current();
         setActiveTool("text");
         showShortcutToast(isId ? "Layer teks ditambah" : "Text added");
+      } else if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        triggerTimelineZoom("in");
+      } else if (event.key === "-") {
+        event.preventDefault();
+        triggerTimelineZoom("out");
+      } else if (event.key === "0" || (lowerKey === "z" && event.shiftKey)) {
+        event.preventDefault();
+        triggerTimelineZoom("fit");
+        showShortcutToast(isId ? "Timeline fit" : "Fit timeline");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -2425,6 +2457,9 @@ export default function Editor({
     muted,
     updateSelection,
     showShortcutToast,
+    triggerTimelineZoom,
+    copySelected,
+    pasteAtPlayhead,
   ]);
 
   const buildProjectPayload = useCallback(
@@ -2758,55 +2793,9 @@ export default function Editor({
 
   const handleLoadSample = useCallback(async () => {
     setSampleBusy(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/source/sample", { method: "POST" });
-      const data = (await res.json()) as {
-        assets?: Array<{ id: string; url: string; name: string; kind: "video" }>;
-        error?: string;
-      };
-      if (!res.ok || !data.assets?.length) {
-        throw new Error(data.error ?? t("common.genericError"));
-      }
-      const nextClips: Clip[] = [];
-      for (let i = 0; i < data.assets.length; i++) {
-        const raw = data.assets[i];
-        const meta = await probeVideo(raw.url);
-        const duration = Number.isFinite(meta.duration) && meta.duration > 0 ? meta.duration : 5;
-        checkedMediaIdsRef.current.add(raw.id);
-        nextClips.push({
-          key: uid("clip"),
-          asset: { ...raw, duration, width: meta.width, height: meta.height },
-          trimStart: 0,
-          trimEnd: Math.min(duration, 5),
-          transition: i === 1 ? { type: "slide", duration: 0.6 } : { ...DEFAULT_TRANSITION },
-          volume: 1,
-          muted: false,
-        });
-      }
-      const firstLayer = makeLayer(0, 4.4, t("text.sample"));
-      const secondLayer = { ...makeLayer(4.6, 9.2, "fasttrack"), y: 0.56, fontSize: 72 };
-      clipsRef.current = nextClips;
-      setClips(nextClips);
-      setMediaBin((prev) => {
-        const seen = new Set(prev.map((a) => a.id));
-        const extra = nextClips.map((c) => c.asset).filter((a) => !seen.has(a.id));
-        return extra.length ? [...prev, ...extra] : prev;
-      });
-      setRatio("9:16");
-      setLayers([firstLayer, secondLayer]);
-      updateSelection({ kind: "clip", key: nextClips[0].key });
-      setTime(0);
-      setPlaying(false);
-      setExpiredIds(new Set());
-      setExportState(initialState);
-      requestAnimationFrame(() => previewRef.current?.seek(0));
-    } catch (err) {
-      setError(err instanceof Error ? errorText(err.message) : t("common.genericError"));
-    } finally {
-      setSampleBusy(false);
-    }
-  }, [errorText, t, updateSelection]);
+    setError("Silakan upload video atau gambar langsung dari perangkat Anda.");
+    setSampleBusy(false);
+  }, []);
 
   const handleReplaceClip = useCallback(
     async (key: string, asset: MediaAsset) => {
@@ -2907,13 +2896,6 @@ export default function Editor({
     },
     [setActiveClips],
   );
-
-  const bootRef = useRef<MediaAsset | null>(null);
-  useEffect(() => {
-    if (!bootAsset || bootRef.current === bootAsset) return;
-    bootRef.current = bootAsset;
-    void handleAddSource(bootAsset);
-  }, [bootAsset, handleAddSource]);
 
   const updateClipTrim = useCallback(
     (key: string, start: number, end: number) => {
@@ -3394,24 +3376,6 @@ export default function Editor({
     [clearPreviewStop],
   );
 
-  const unlockShopee = useCallback(() => {
-    if (isPaid || shopeeUnlock !== "locked" || !shopeeUrl) return;
-    setShopeeUnlock("checking");
-    setShopeeCountdown(5);
-    let remaining = 5;
-    shopeeTimer.current = window.setInterval(() => {
-      remaining -= 1;
-      setShopeeCountdown(Math.max(0, remaining));
-      if (remaining <= 0) {
-        if (shopeeTimer.current !== null) {
-          window.clearInterval(shopeeTimer.current);
-          shopeeTimer.current = null;
-        }
-        setShopeeUnlock("ready");
-      }
-    }, 1000);
-  }, [isPaid, shopeeUnlock, shopeeUrl]);
-
   const handlePlayingChange = useCallback(
     (next: boolean) => {
       if (next && !clips.length) return;
@@ -3490,6 +3454,7 @@ export default function Editor({
     setExportState(initialState);
     setError(null);
     try {
+      window.localStorage.removeItem("fasttrack.localProject.v1");
       window.localStorage.removeItem("fasttrack-local-project");
     } catch {
       // Ignore storage errors.
@@ -3508,17 +3473,8 @@ export default function Editor({
 
   async function handleExport() {
     if (!clips.length) return;
-    if (!isPaid && hasShopeeLink && shopeeUnlock !== "ready") {
-      setExportOpen(true);
-      setError(t("export.unlockHint"));
-      return;
-    }
     setPlaying(false);
     setExportOpen(true);
-    if (!isPaid && hasShopeeLink) {
-      setShopeeUnlock("locked");
-      setShopeeCountdown(5);
-    }
     const controller = new AbortController();
     abortRef.current = controller;
     setExportState({
@@ -3530,7 +3486,6 @@ export default function Editor({
     });
 
     try {
-      const idToken = user ? await getIdToken() : null;
       const result = await exportVideo(
         {
           clips,
@@ -3545,6 +3500,9 @@ export default function Editor({
           height: exportSize.height,
           fps,
           fileName: exportName || undefined,
+          format: exportFormat,
+          codec: exportCodec,
+          gifOptions,
           sourceVolume: muted ? 0 : sourceVolume,
           musicVolume: music ? musicVolume : 0,
           musicOffset,
@@ -3555,7 +3513,6 @@ export default function Editor({
           sfxMuted,
           bitrateMbps,
           videoFrame,
-          idToken,
         },
         (update) => {
           setExportState((prev) => ({
@@ -3701,10 +3658,15 @@ export default function Editor({
           onSeek={handleSeek}
           onReorderLayer={reorderLayer}
           onBatchAdd={batchAddLayers}
+          clips={activeClips}
+          extraVideoClips={activeSequenceId === "main" ? extraVideoClips : []}
+          music={music}
           sfxClips={sfxClips}
+          sfxMuted={sfxMuted}
+          openAutoCaptionSignal={openAutoCaptionSignal}
           savedPresets={savedPresets}
           presetsLoading={presetsLoading}
-          isCloudSignedIn={Boolean(user?.id)}
+          isCloudSignedIn={false}
           onSavePreset={handleSavePreset}
           onApplyPreset={handleApplyPreset}
           onRenamePreset={handleRenamePreset}
@@ -3857,6 +3819,41 @@ export default function Editor({
         </section>
       );
     }
+    if (tab === "ai") {
+      return (
+        <AiToolsPanel
+          subTab={aiSubTab}
+          onSubTabChange={setAiSubTab}
+          clips={activeClips}
+          timeline={timeline}
+          layers={layers}
+          overlays={overlays}
+          selectedClipKey={selection?.kind === "clip" ? selection.key : null}
+          selectedOverlayId={selection?.kind === "overlay" ? selection.id : selectedOverlayId}
+          onSeek={handleSeek}
+          onClipPatch={(key, patch) => {
+            setActiveClips((prev) =>
+              prev.map((c) => (c.key === key ? { ...c, ...patch } : c)),
+            );
+            setExportState(initialState);
+            requestAnimationFrame(() => previewRef.current?.seek(timeRef.current));
+          }}
+          onReplaceClipWithSegments={(clipKey, nextClips) => {
+            if (!nextClips.length) return;
+            setActiveClips((prev) => {
+              const idx = prev.findIndex((c) => c.key === clipKey);
+              if (idx === -1) return prev;
+              return [...prev.slice(0, idx), ...nextClips, ...prev.slice(idx + 1)];
+            });
+            updateSelection({ kind: "clip", key: nextClips[0].key });
+            setExportState(initialState);
+            requestAnimationFrame(() => previewRef.current?.seek(timeRef.current));
+          }}
+          onOverlayChange={updateOverlay}
+          onLayerChange={updateLayer}
+        />
+      );
+    }
     if (tab === "transitions") {
       return clips.length > 1 ? (
         <TransitionPanel
@@ -3908,7 +3905,7 @@ export default function Editor({
             onSelectSfx={(id) => updateSelection({ kind: "sfx", id })}
             onDeleteSfx={deleteSfxClip}
             sfxBookmarks={sfxBookmarks}
-            isCloudSignedIn={Boolean(user?.id)}
+            isCloudSignedIn={false}
             onToggleSfxBookmark={handleToggleSfxBookmark}
             onDeleteSfxBookmark={handleDeleteSfxBookmark}
           />
@@ -4022,7 +4019,7 @@ export default function Editor({
         onNestSelected={nestSelectedClips}
         savedPresets={savedPresets}
         presetsLoading={presetsLoading}
-        isCloudSignedIn={Boolean(user?.id)}
+        isCloudSignedIn={false}
         onSavePreset={handleSavePreset}
         onApplyPreset={handleApplyPreset}
         onRenamePreset={handleRenamePreset}
@@ -4033,6 +4030,11 @@ export default function Editor({
         extraVideoClips={extraVideoClips}
         onExtraVideoChange={handleExtraVideoChange}
         onExtraVideoDelete={handleExtraVideoDelete}
+        onOpenAiTool={(sub) => {
+          setAiSubTab(sub);
+          setActiveTool("ai");
+          setMobileSheet("ai");
+        }}
       />
     );
   }
@@ -4147,7 +4149,6 @@ export default function Editor({
           </a>
           <LanguageToggle />
           <ThemeToggle />
-          <AccountMenu />
           <button
             type="button"
             onClick={() => void handleSave()}
@@ -4202,17 +4203,6 @@ export default function Editor({
         {/* Mobile Overflow Menu */}
         {mobileMenu && (
           <div className="absolute left-0 right-0 top-[52px] z-50 border-b border-line bg-surface p-3 shadow-2xl lg:hidden">
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-paper px-3 py-2">
-              <div className="min-w-0">
-                <p className="truncate text-[11.5px] font-medium text-ink">
-                  {user ? user.email : "Guest"}
-                </p>
-                <p className="text-[10px] text-muted">
-                  {t(isPaid ? "account.lifetime" : "account.free")}
-                </p>
-              </div>
-              <AccountMenu />
-            </div>
             <div className="mt-2 flex items-center justify-between rounded-xl border border-line px-2.5 py-1.5">
               <span className="text-[10.5px] text-muted">{t("common.language")}</span>
               <div className="flex items-center gap-2">
@@ -4235,9 +4225,6 @@ export default function Editor({
               <a href="/help" className="btn">
                 <HelpIcon className="h-3.5 w-3.5" /> {t("account.help")}
               </a>
-              <a href="/orders" className="btn">
-                {t("account.orders")}
-              </a>
               {hasClips && (
                 <button
                   type="button"
@@ -4254,11 +4241,6 @@ export default function Editor({
                   <ResetIcon className="h-3.5 w-3.5" />
                   {confirmReset ? t("editor.newProjectConfirm") : t("editor.newProject")}
                 </button>
-              )}
-              {user?.role === "admin" && (
-                <a href="/admin" className="btn col-span-2">
-                  {t("account.admin")}
-                </a>
               )}
             </div>
           </div>
@@ -4364,7 +4346,7 @@ export default function Editor({
             fps={fps}
             previewQuality={previewQuality}
             onPreviewQuality={setPreviewQuality}
-            watermarked={!isPaid}
+            watermarked={false}
             layers={activeSequenceId === "main" ? layers : []}
             overlays={activeSequenceId === "main" ? overlays : []}
             adjustmentLayers={activeSequenceId === "main" ? adjustmentLayers : []}
@@ -4426,6 +4408,13 @@ export default function Editor({
       {/* Bottom Multi-Track Timeline (Desktop & Mobile) */}
       <div className="h-[196px] shrink-0 lg:h-[248px]">
         <StudioTimeline
+          zoomCommand={timelineZoomCmd}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenCaptions={() => {
+            setActiveTool("text");
+            setMobileSheet("text");
+            setOpenAutoCaptionSignal((prev) => prev + 1);
+          }}
           clips={activeClips}
           timeline={timeline}
           totalDuration={totalDuration}
@@ -4713,13 +4702,19 @@ export default function Editor({
                 height={exportSize.height}
                 layerCount={layers.length + overlays.length}
                 clipCount={clips.length}
+                textLayers={layers}
                 resolution={resolution}
                 fps={fps}
                 onFps={setFps}
+                format={exportFormat}
+                onFormat={setExportFormat}
+                codec={exportCodec}
+                onCodec={setExportCodec}
+                gifOptions={gifOptions}
+                onGifOptions={setGifOptions}
                 fileName={exportName}
                 onFileName={setExportName}
                 onCaptureCover={() => void handleCaptureCover()}
-                isPaid={isPaid}
                 onResolution={setResolution}
                 quality={quality}
                 onQuality={setQuality}
@@ -4730,11 +4725,6 @@ export default function Editor({
                   setExportOpen(false);
                   quickUploadInputRef.current?.click();
                 }}
-                shopeeUrl={shopeeUrl}
-                shopeeUnlocked={isPaid || !hasShopeeLink || shopeeUnlock === "ready"}
-                shopeeChecking={shopeeUnlock === "checking"}
-                shopeeCountdown={shopeeCountdown}
-                onShopeeClick={unlockShopee}
               />
             </div>
           </div>

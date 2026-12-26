@@ -22,6 +22,7 @@ import {
   clipEffectiveVolume,
   clipSpeed,
   freeVideoClipLength,
+  keyframeHasProp,
   quantizeTime,
   resolveNestedClipAt,
   sampleBlurAt,
@@ -30,6 +31,7 @@ import {
   sampleTextKeyframes,
   sfxClipEffectiveVolume,
   sfxClipLength,
+  sortKeyframes,
   timelineDuration,
   timelineIndexAt,
   transitionAt,
@@ -248,6 +250,21 @@ export default function PreviewStage(props: Props) {
     x: false,
     y: false,
   });
+  const [showMotionPath, setShowMotionPath] = useState(true);
+  const showMotionPathRef = useRef(true);
+  showMotionPathRef.current = showMotionPath;
+
+  const hasSelectedMotionPath = useMemo(() => {
+    if (selectedId) {
+      const l = layers.find((it) => it.id === selectedId && !it.hidden);
+      return sortKeyframes(l?.keyframes).filter((k) => keyframeHasProp(k, "x") || keyframeHasProp(k, "y")).length >= 2;
+    }
+    if (selectedOverlayId) {
+      const o = overlays.find((it) => it.id === selectedOverlayId && !it.hidden);
+      return sortKeyframes(o?.keyframes).filter((k) => keyframeHasProp(k, "x") || keyframeHasProp(k, "y")).length >= 2;
+    }
+    return false;
+  }, [layers, overlays, selectedId, selectedOverlayId]);
 
   const timeline = useMemo(() => buildTimeline(clips), [clips]);
   const timelineRef = useRef(timeline);
@@ -368,55 +385,7 @@ export default function PreviewStage(props: Props) {
   const proxyKey = (id: string) => `${previewQuality}:${id}`;
 
   useEffect(() => {
-    if (previewQuality === "full" || assetIds.length === 0) {
-      setProxyStates((prev) => (Object.keys(prev).length ? {} : prev));
-      return;
-    }
-
-    let cancelled = false;
-    let timer: number | null = null;
-
-    const load = async () => {
-      const next: Record<string, ProxyState> = {};
-      let working = false;
-
-      await Promise.all(
-        assetIds.map(async (id) => {
-          try {
-            const res = await fetch(
-              `/api/media/${id}/preview?quality=${previewQuality}`,
-              { cache: "no-store" },
-            );
-            const data = (await res.json().catch(() => ({}))) as {
-              status?: string;
-              url?: string;
-            };
-            if (cancelled) return;
-            const key = `${previewQuality}:${id}`;
-            if (res.status === 202) {
-              next[key] = { status: "working" };
-              working = true;
-            } else if (res.ok && data.status === "ready" && data.url) {
-              next[key] = { status: "ready", url: data.url };
-            } else {
-              next[key] = { status: "error" };
-            }
-          } catch {
-            if (!cancelled) next[`${previewQuality}:${id}`] = { status: "error" };
-          }
-        }),
-      );
-
-      if (cancelled) return;
-      setProxyStates(next);
-      if (working) timer = window.setTimeout(load, 1200);
-    };
-
-    void load();
-    return () => {
-      cancelled = true;
-      if (timer !== null) window.clearTimeout(timer);
-    };
+    setProxyStates((prev) => (Object.keys(prev).length ? {} : prev));
   }, [previewQuality, assetKey]);
 
   const previewSize = useMemo(() => {
@@ -515,6 +484,7 @@ export default function PreviewStage(props: Props) {
       let activeClipKey: string | undefined;
       let activeClipBlur = 0;
       let activeClipLocalTime = 0;
+      let activeClipBgRemoval: typeof items[number]["clip"]["bgRemoval"] = undefined;
 
       const keepActiveKeys = new Set<string>();
       const extraVideos: ExtraVideoEntry[] = [];
@@ -795,6 +765,7 @@ export default function PreviewStage(props: Props) {
         activeClipEffects = item.clip.effects;
         activeClipPosterizeFps = item.clip.posterizeFps;
         activeClipKey = item.clip.key;
+        activeClipBgRemoval = item.clip.bgRemoval;
         const clipLocalT = clamp(globalTime - item.offset, 0, Math.max(0, item.length));
         activeClipLocalTime = clipLocalT;
         activeClipBlur = sampleBlurAt(item.clip.blur, item.clip.blurKeyframes, clipLocalT);
@@ -951,6 +922,7 @@ export default function PreviewStage(props: Props) {
             clipEffects: activeClipEffects,
             clipPosterizeFps: activeClipPosterizeFps,
             clipCacheKey: activeClipKey,
+            clipBgRemoval: activeClipBgRemoval,
             ghostInactive: !info.playing,
             renderMainVideo:
               activeTransType && toReady
@@ -979,9 +951,39 @@ export default function PreviewStage(props: Props) {
               : null;
             let activeBox: SelectionBox | null = null;
             if (selText) {
+              if (showMotionPathRef.current) {
+                const posKfs = sortKeyframes(selText.keyframes).filter(
+                  (k) => keyframeHasProp(k, "x") || keyframeHasProp(k, "y"),
+                );
+                if (posKfs.length >= 2) {
+                  drawMotionPath(
+                    ctx,
+                    posKfs,
+                    (t) => sampleTextKeyframes(selText, t),
+                    canvas.width,
+                    canvas.height,
+                    globalTime,
+                  );
+                }
+              }
               activeBox = getTextSelectionBox(ctx, selText, canvas.width, canvas.height, globalTime);
               selectedBoxRef.current = { target: "text", id: selText.id, box: activeBox };
             } else if (selOv) {
+              if (showMotionPathRef.current) {
+                const posKfs = sortKeyframes(selOv.keyframes).filter(
+                  (k) => keyframeHasProp(k, "x") || keyframeHasProp(k, "y"),
+                );
+                if (posKfs.length >= 2) {
+                  drawMotionPath(
+                    ctx,
+                    posKfs,
+                    (t) => sampleOverlayKeyframes(selOv, t),
+                    canvas.width,
+                    canvas.height,
+                    globalTime,
+                  );
+                }
+              }
               activeBox = getOverlaySelectionBox(selOv, canvas.width, canvas.height, globalTime);
               selectedBoxRef.current = { target: "overlay", id: selOv.id, box: activeBox };
             }
@@ -1247,6 +1249,7 @@ export default function PreviewStage(props: Props) {
           clipEffects: item.clip.effects,
           clipPosterizeFps: item.clip.posterizeFps,
           clipCacheKey: item.clip.key,
+          clipBgRemoval: item.clip.bgRemoval,
           ghostInactive: false,
           renderMainVideo:
             transition && toReady
@@ -1746,6 +1749,20 @@ export default function PreviewStage(props: Props) {
         )}
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {hasSelectedMotionPath && (
+            <button
+              type="button"
+              onClick={() => setShowMotionPath((v) => !v)}
+              title="Tampilkan/sembunyikan Motion Path keyframe di canvas"
+              className={`focus-ring inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[10.5px] font-semibold transition cursor-pointer ${
+                showMotionPath
+                  ? "border-accent/70 bg-accent/15 text-accent"
+                  : "border-line bg-paper text-muted hover:text-ink"
+              }`}
+            >
+              Path
+            </button>
+          )}
           <label className="flex shrink-0 items-center">
             <span className="sr-only">{t("preview.ratio")}</span>
             <select
@@ -1862,3 +1879,92 @@ function accumulatedTime(
     : 0;
   return item.offset + local;
 }
+
+/**
+ * Draw non-destructive motion path overlay on preview canvas with evenly-timed
+ * speed dots (dense = slow easing, spread = fast easing) and keyframe anchor nodes.
+ */
+function drawMotionPath(
+  ctx: CanvasRenderingContext2D,
+  keyframes: Array<{ id: string; time: number }>,
+  sample: (time: number) => { x: number; y: number },
+  width: number,
+  height: number,
+  activeTime: number,
+) {
+  if (keyframes.length < 2) return;
+  const startT = keyframes[0].time;
+  const endT = keyframes[keyframes.length - 1].time;
+  const totalSpan = endT - startT;
+  if (totalSpan <= 0.001) return;
+
+  const scaleFactor = Math.max(0.75, Math.min(1.6, Math.min(width, height) / 720));
+  ctx.save();
+
+  // Smooth dashed trajectory curve
+  const curveSteps = 64;
+  ctx.beginPath();
+  for (let i = 0; i <= curveSteps; i++) {
+    const t = startT + (i / curveSteps) * totalSpan;
+    const p = sample(t);
+    const px = p.x * width;
+    const py = p.y * height;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.lineWidth = 2 * scaleFactor;
+  ctx.setLineDash([6 * scaleFactor, 5 * scaleFactor]);
+  ctx.strokeStyle = "rgba(34, 211, 238, 0.72)";
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Speed-spacing dots evenly distributed in TIME (visualizes acceleration & easing!)
+  const dotCount = Math.min(36, Math.max(12, Math.round(totalSpan * 12)));
+  for (let i = 1; i < dotCount; i++) {
+    const t = startT + (i / dotCount) * totalSpan;
+    const p = sample(t);
+    ctx.beginPath();
+    ctx.arc(p.x * width, p.y * height, 2.3 * scaleFactor, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.45)";
+    ctx.stroke();
+  }
+
+  // Keyframe anchor diamonds
+  for (const kf of keyframes) {
+    const p = sample(kf.time);
+    const px = p.x * width;
+    const py = p.y * height;
+    const isNear = Math.abs(kf.time - activeTime) <= 0.08;
+    const r = (isNear ? 7 : 5.5) * scaleFactor;
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(Math.PI / 4);
+    ctx.beginPath();
+    ctx.rect(-r, -r, r * 2, r * 2);
+    ctx.fillStyle = isNear ? "#22d3ee" : "#0b0d12";
+    ctx.fill();
+    ctx.lineWidth = 2 * scaleFactor;
+    ctx.strokeStyle = isNear ? "#ffffff" : "#22d3ee";
+    ctx.stroke();
+    ctx.restore();
+
+    // Subtle timestamp badge
+    ctx.font = `600 ${Math.round(11 * scaleFactor)}px ui-monospace, SFMono-Regular, monospace`;
+    const tag = `${kf.time.toFixed(2)}s`;
+    const tw = ctx.measureText(tag).width;
+    const tx = px - tw / 2 - 4 * scaleFactor;
+    const ty = py - r - 18 * scaleFactor;
+    ctx.fillStyle = "rgba(11, 13, 18, 0.82)";
+    ctx.beginPath();
+    ctx.roundRect(tx, ty, tw + 8 * scaleFactor, 15 * scaleFactor, 4 * scaleFactor);
+    ctx.fill();
+    ctx.fillStyle = isNear ? "#22d3ee" : "rgba(255, 255, 255, 0.82)";
+    ctx.fillText(tag, tx + 4 * scaleFactor, ty + 11 * scaleFactor);
+  }
+
+  ctx.restore();
+}
+

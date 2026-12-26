@@ -16,6 +16,7 @@ import {
   sampleTextKeyframes,
   type AdjustmentLayer,
   type BezierCurve,
+  type BgRemovalConfig,
   type ColorGrade,
   type FreeVideoClip,
   type ImageOverlay,
@@ -30,6 +31,7 @@ import {
 } from "./types";
 import { LOOP_EFFECTS, TICKER_EFFECTS, TYPE_EFFECTS } from "./text-animations";
 import { applyRadialBlur, drawWithLayerEffects, hasActiveEffects } from "./effects";
+import { compositeMediaWithBgRemoval } from "./vision-client";
 
 export type Rect = { left: number; top: number; width: number; height: number };
 
@@ -63,10 +65,13 @@ export type ExtraVideoEntry = {
   video: HTMLVideoElement | null;
 };
 
-export type DrawableMedia = HTMLVideoElement | HTMLImageElement;
+export type DrawableMedia = HTMLVideoElement | HTMLImageElement | HTMLCanvasElement;
 
 function isMediaReady(media: DrawableMedia | null | undefined): media is DrawableMedia {
   if (!media) return false;
+  if (typeof HTMLCanvasElement !== "undefined" && media instanceof HTMLCanvasElement) {
+    return media.width > 0 && media.height > 0;
+  }
   if (typeof HTMLImageElement !== "undefined" && media instanceof HTMLImageElement) {
     return media.complete && media.naturalWidth > 0;
   }
@@ -75,6 +80,9 @@ function isMediaReady(media: DrawableMedia | null | undefined): media is Drawabl
 }
 
 function getMediaSize(media: DrawableMedia): { w: number; h: number } {
+  if (typeof HTMLCanvasElement !== "undefined" && media instanceof HTMLCanvasElement) {
+    return { w: media.width || 1, h: media.height || 1 };
+  }
   if (typeof HTMLImageElement !== "undefined" && media instanceof HTMLImageElement) {
     return { w: media.naturalWidth || 1, h: media.naturalHeight || 1 };
   }
@@ -108,6 +116,8 @@ export type FrameInput = {
   clipPosterizeFps?: PosterizeFps;
   /** Optional clip identity used to key the posterize frame hold cache during playback. */
   clipCacheKey?: string;
+  /** Optional non-destructive background removal configuration for the active clip. */
+  clipBgRemoval?: BgRemovalConfig;
   /** Preview-only: draw layers outside their time window faintly. */
   ghostInactive?: boolean;
 };
@@ -499,6 +509,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, input: FrameInput) {
                 Boolean(input.ghostInactive),
                 true,
                 input.clipBlur ?? 0,
+                input.clipBgRemoval,
               );
             }
           } else if (input.extraVideos?.length) {
@@ -543,6 +554,7 @@ export function drawVideoScene(
   alwaysRefresh = false,
   skipBg = false,
   clipBlur = 0,
+  clipBgRemoval?: BgRemovalConfig,
 ) {
   const qTime = quantizeTime(time, clipPosterizeFps);
   const paintVideo = (vCtx: CanvasRenderingContext2D) => {
@@ -554,7 +566,23 @@ export function drawVideoScene(
     }
 
     if (isMediaReady(video)) {
-      drawVideo(vCtx, video, width, height, frame, clipTransform, { skipBg, blurPx: clipBlur });
+      let sourceForDraw: DrawableMedia = video;
+      if (
+        clipBgRemoval?.enabled &&
+        !(typeof HTMLCanvasElement !== "undefined" && video instanceof HTMLCanvasElement)
+      ) {
+        const size = getMediaSize(video);
+        const cap = 720;
+        const scale = Math.min(1, cap / Math.max(size.w, size.h));
+        const cut = compositeMediaWithBgRemoval(
+          video as HTMLVideoElement | HTMLImageElement,
+          Math.max(2, Math.round(size.w * scale)),
+          Math.max(2, Math.round(size.h * scale)),
+          clipBgRemoval,
+        );
+        if (cut) sourceForDraw = cut;
+      }
+      drawVideo(vCtx, sourceForDraw, width, height, frame, clipTransform, { skipBg, blurPx: clipBlur });
     }
     if (frame?.color) {
       drawColorOverlays(vCtx, width, height, frame.color, qTime);

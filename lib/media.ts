@@ -1,51 +1,59 @@
+import { uid } from "./format";
 import type { MediaAsset } from "./types";
-import { auth } from "./firebase/client";
 
-async function readError(res: Response) {
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB local browser safeguard
+
+export async function uploadMedia(
+  file: File,
+  kind: "video" | "audio" | "image",
+): Promise<MediaAsset> {
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new Error("Ukuran file terlalu besar untuk diproses di browser.");
+  }
+
+  const url = URL.createObjectURL(file);
+  const id = uid("local");
+  const base: MediaAsset = {
+    id,
+    url,
+    name: file.name || `${kind}-${id}`,
+    kind,
+    duration: 0,
+    width: 0,
+    height: 0,
+  };
+
+  if (kind === "video") {
+    try {
+      const meta = await probeVideo(url);
+      return {
+        ...base,
+        duration: Number.isFinite(meta.duration) ? meta.duration : 0,
+        width: meta.width || 1080,
+        height: meta.height || 1080,
+      };
+    } catch {
+      return { ...base, duration: 0, width: 1080, height: 1080 };
+    }
+  }
+
+  if (kind === "audio") {
+    const duration = await probeAudio(url);
+    return { ...base, duration: Number.isFinite(duration) ? duration : 0 };
+  }
+
   try {
-    const data = (await res.json()) as { error?: string };
-    return data.error ?? `HTTP ${res.status}`;
+    const img = await probeImage(url);
+    return { ...base, width: img.width, height: img.height, duration: 3 };
   } catch {
-    return `HTTP ${res.status}`;
+    return { ...base, width: 1080, height: 1080, duration: 3 };
   }
 }
 
-async function optionalAuthHeaders(): Promise<Record<string, string>> {
-  const user = auth.currentUser;
-  if (!user) return {};
-  try {
-    const token = await user.getIdToken();
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  } catch {
-    return {};
-  }
-}
-
-export async function uploadMedia(file: File, kind: "video" | "audio" | "image"): Promise<MediaAsset> {
-  const form = new FormData();
-  form.set("file", file);
-  form.set("kind", kind);
-  const authHeaders = await optionalAuthHeaders();
-  const res = await fetch("/api/source/upload", {
-    method: "POST",
-    headers: authHeaders,
-    body: form,
-  });
-  if (!res.ok) throw new Error(await readError(res));
-  const data = (await res.json()) as { asset: MediaAsset };
-  return data.asset;
-}
-
-export async function importFromLink(url: string): Promise<MediaAsset> {
-  const authHeaders = await optionalAuthHeaders();
-  const res = await fetch("/api/source/link", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders },
-    body: JSON.stringify({ url }),
-  });
-  if (!res.ok) throw new Error(await readError(res));
-  const data = (await res.json()) as { asset: MediaAsset };
-  return data.asset;
+export async function importFromLink(_url: string): Promise<MediaAsset> {
+  throw new Error(
+    "Import dari link dinonaktifkan di versi Vercel (membutuhkan server downloader eksternal). Silakan upload file video, gambar, atau audio langsung dari perangkat.",
+  );
 }
 
 export function probeVideo(

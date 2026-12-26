@@ -8,7 +8,14 @@ import {
   type TransitionDef,
 } from "@/lib/transitions";
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import { MAX_TRANSITION, type Clip, type ClipTransition, type TimelineItem } from "@/lib/types";
+import {
+  MAX_TRANSITION,
+  TRANSITION_DRAG_TYPE,
+  type Clip,
+  type ClipTransition,
+  type TimelineItem,
+} from "@/lib/types";
+import { EasingControlButton } from "./EasingPicker";
 import { PlayIcon } from "./icons";
 import { Panel, SliderField } from "./ui";
 
@@ -245,11 +252,25 @@ export default function TransitionPanel({
     const next: ClipTransition = {
       type: typeId,
       duration: clip.transition.duration || 0.6,
+      easing: clip.transition.easing ?? "easeInOutCubic",
+      bezier: clip.transition.bezier,
     };
     onChange(clip.key, next);
     if (typeId !== "none") {
       window.setTimeout(() => onPreview(clip.key), 60);
     }
+  };
+
+  const handleDragStart = (event: React.DragEvent, typeId: string) => {
+    const payload: ClipTransition = {
+      type: typeId,
+      duration: clip.transition.duration || 0.6,
+      easing: clip.transition.easing ?? "easeInOutCubic",
+      bezier: clip.transition.bezier,
+    };
+    event.dataTransfer.setData(TRANSITION_DRAG_TYPE, JSON.stringify(payload));
+    event.dataTransfer.setData("text/plain", `transition:${typeId}`);
+    event.dataTransfer.effectAllowed = "copy";
   };
 
   return (
@@ -328,26 +349,49 @@ export default function TransitionPanel({
           </div>
         </div>
 
-        {/* Duration slider */}
-        <div className="border-b border-line pb-2.5">
+        {/* Duration & Ease Curve */}
+        <div className="space-y-2.5 border-b border-line pb-2.5">
           <SliderField
             label={isId ? "Durasi" : "Duration"}
             value={clip.transition.duration}
-            min={0.2}
+            min={0.15}
             max={MAX_TRANSITION}
-            step={0.1}
+            step={0.05}
             disabled={!active}
             onChange={(duration) =>
-              onChange(clip.key, { type: clip.transition.type, duration })
+              onChange(clip.key, {
+                ...clip.transition,
+                duration,
+              })
             }
-            format={(v) => `${v.toFixed(1)}s`}
+            format={(v) => `${v.toFixed(2)}s`}
           />
           {clamped && (
-            <p className="mt-1 text-[10px] leading-snug text-muted">
+            <p className="text-[10px] leading-snug text-muted">
               {t("transition.clamped", { seconds: (item?.transitionIn ?? 0).toFixed(2) })}
             </p>
           )}
+          <div className={!active ? "pointer-events-none opacity-45" : ""}>
+            <EasingControlButton
+              label={isId ? "Kurva ease" : "Ease curve"}
+              value={clip.transition.easing ?? "easeInOutCubic"}
+              bezier={clip.transition.bezier}
+              onChange={(easing, bezier) =>
+                onChange(clip.key, {
+                  ...clip.transition,
+                  easing,
+                  bezier,
+                })
+              }
+            />
+          </div>
         </div>
+
+        <p className="text-[10.5px] leading-snug text-muted">
+          {isId
+            ? "Seret kartu transisi ke sambungan antar klip di timeline, atau klik untuk menerapkan."
+            : "Drag any transition card onto a cut between clips on the timeline, or click to apply."}
+        </p>
 
         {/* Category filter tabs */}
         <div
@@ -391,8 +435,10 @@ export default function TransitionPanel({
           {category === "all" && (
             <button
               type="button"
+              draggable
+              onDragStart={(e) => handleDragStart(e, "none")}
               onClick={() => pickTransition("none")}
-              className={`focus-ring group flex flex-col overflow-hidden rounded-[9px] text-left transition cursor-pointer ${
+              className={`focus-ring group flex flex-col overflow-hidden rounded-[9px] text-left transition cursor-grab active:cursor-grabbing ${
                 clip.transition.type === "none"
                   ? "bg-accent/12 ring-1 ring-accent"
                   : "bg-paper/70 ring-1 ring-line hover:bg-ink/[0.05]"
@@ -418,9 +464,11 @@ export default function TransitionPanel({
               <button
                 key={effect.id}
                 type="button"
-                title={effect.description}
+                draggable
+                onDragStart={(e) => handleDragStart(e, effect.id)}
+                title={`${effect.description} — Drag onto a timeline cut`}
                 onClick={() => pickTransition(effect.id)}
-                className={`focus-ring group relative flex flex-col overflow-hidden rounded-[9px] text-left transition cursor-pointer ${
+                className={`focus-ring group relative flex flex-col overflow-hidden rounded-[9px] text-left transition cursor-grab active:cursor-grabbing ${
                   isSelected
                     ? "bg-accent/12 ring-1 ring-accent"
                     : "bg-paper/70 ring-1 ring-line hover:bg-ink/[0.05]"

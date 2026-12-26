@@ -1,7 +1,6 @@
 "use client";
 
 import { useI18n } from "@/lib/i18n";
-import AccountMenu from "./AccountMenu";
 import LanguageToggle from "./LanguageToggle";
 import ThemeToggle from "./ThemeToggle";
 import { Wordmark } from "./Logo";
@@ -44,7 +43,6 @@ export default function HelpGuide() {
           <div className="flex items-center gap-2">
             <LanguageToggle />
             <ThemeToggle />
-            <AccountMenu />
           </div>
         </div>
       </header>
@@ -81,14 +79,13 @@ export default function HelpGuide() {
         </div>
 
         <section className="card mt-3 p-4">
-          <h2 className="text-[13px] font-semibold text-ink">{t("help.accountTitle")}</h2>
-          <p className="mt-2 text-[12px] leading-relaxed text-muted">{t("help.accountBody")}</p>
+          <h2 className="text-[13px] font-semibold text-ink">{t("help.saveTitle")}</h2>
+          <p className="mt-2 text-[12px] leading-relaxed text-muted">
+            Semua proyek, preset, dan bookmark disimpan otomatis di browser lokal (localStorage) tanpa perlu login atau akun cloud.
+          </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <a href="/" className="btn btn-primary">
               {t("help.back")}
-            </a>
-            <a href="/orders" className="btn">
-              {t("account.orders")}
             </a>
           </div>
         </section>

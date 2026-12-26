@@ -1,5 +1,6 @@
 "use client";
 
+import { useState, type ReactNode } from "react";
 import { clamp, formatTime } from "@/lib/format";
 import {
   type AdjustmentLayer,
@@ -35,7 +36,7 @@ import AdjustmentPanel from "./AdjustmentPanel";
 import TransitionPanel from "./TransitionPanel";
 import VideoFramePanel from "./VideoFramePanel";
 import AudioPanel from "./AudioPanel";
-import { FolderInput, FolderOpen, Ungroup } from "lucide-react";
+import { ChevronDown, ChevronUp, Eraser, FolderInput, FolderOpen, ScanFace, Scissors, Ungroup } from "lucide-react";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -105,7 +106,11 @@ type Props = {
   onLayerDelete: (id: string) => void;
   onLayerDuplicate: (id: string) => void;
   onLayerReorder?: (id: string, direction: "up" | "down") => void;
-  onLayerBatchAdd?: (items: { text: string; start: number; end: number }[]) => void;
+  onLayerBatchAdd?: (
+    items: { text: string; start: number; end: number }[],
+    stylePatch?: Partial<TextLayer>,
+    options?: { replaceExisting?: boolean },
+  ) => void;
   onLayerPreviewAnimation: (id: string, direction: "enter" | "exit", effect: TextAnimation) => void;
   overlays?: ImageOverlay[];
   onOverlayAdd?: (overlay: ImageOverlay) => void;
@@ -170,7 +175,46 @@ type Props = {
   extraVideoClips?: FreeVideoClip[];
   onExtraVideoChange?: (id: string, patch: Partial<FreeVideoClip>) => void;
   onExtraVideoDelete?: (id: string) => void;
+  onOpenAiTool?: (tab: "bg" | "face" | "clip") => void;
 };
+
+function InspectorSection({
+  title,
+  badge,
+  defaultOpen = false,
+  children,
+}: {
+  title: string;
+  badge?: string;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="overflow-hidden rounded-lg border border-line bg-paper/35">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="focus-ring flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-surface/70 cursor-pointer"
+      >
+        <span className="text-[11px] font-semibold text-ink">{title}</span>
+        <span className="flex shrink-0 items-center gap-1.5">
+          {badge && (
+            <span className="font-mono text-[9.5px] tabular-nums text-muted">
+              {badge}
+            </span>
+          )}
+          {open ? (
+            <ChevronUp className="h-3.5 w-3.5 text-muted" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5 text-muted" />
+          )}
+        </span>
+      </button>
+      {open && <div className="border-t border-line px-3 py-3">{children}</div>}
+    </div>
+  );
+}
 
 export default function StudioInspector(props: Props) {
   const { t } = useI18n();
@@ -193,6 +237,8 @@ export default function StudioInspector(props: Props) {
           onSeek={props.onSeek}
           onReorderLayer={props.onLayerReorder}
           onBatchAdd={props.onLayerBatchAdd}
+          clips={clips}
+          music={props.music}
           sfxClips={props.sfxClips}
           savedPresets={props.savedPresets}
           presetsLoading={props.presetsLoading}
@@ -241,6 +287,16 @@ export default function StudioInspector(props: Props) {
           onReorder={props.onOverlayReorder}
           onSeek={props.onSeek}
         />
+        {props.onOpenAiTool && (
+          <button
+            type="button"
+            onClick={() => props.onOpenAiTool?.("bg")}
+            className="btn h-8 w-full justify-center py-0 text-[11px]"
+          >
+            <Eraser className="h-3.5 w-3.5 text-accent" />
+            Remove Background
+          </button>
+        )}
       </div>
     );
   }
@@ -804,247 +860,302 @@ export default function StudioInspector(props: Props) {
               </button>
             </div>
 
-            {/* Per-clip Volume & Mute */}
-            <div className="mt-3 border-t border-line pt-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-ink">
-                  {t("studio.clipVolume")}
-                </span>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-[10.5px] tabular-nums text-muted">
-                    {isMuted ? "0%" : `${Math.round(volume * 100)}%`}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => props.onClipToggleMute(clip.key)}
-                    className={`focus-ring inline-flex h-6 items-center gap-1 rounded-md border px-1.5 text-[10px] font-semibold transition cursor-pointer ${
-                      isMuted
-                        ? "border-amber-500/50 bg-amber-500/15 text-amber-600 dark:text-amber-300"
-                        : "border-line bg-surface text-muted hover:text-ink"
-                    }`}
-                  >
-                    {isMuted ? (
-                      <VolumeMuteIcon className="h-3 w-3" />
-                    ) : (
-                      <VolumeIcon className="h-3 w-3" />
-                    )}
-                    {isMuted ? t("studio.unmuteClip") : t("studio.muteClip")}
-                  </button>
-                </div>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={isMuted ? 0 : volume}
-                onChange={(e) => props.onClipVolume(clip.key, Number(e.target.value))}
-                className="mt-1.5"
-              />
-            </div>
-
-            {/* Per-clip Speed (0.5x – 2x) */}
-            <div className="mt-3 border-t border-line pt-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-ink">
-                  {t("studio.clipSpeed")}
-                </span>
-                <span className="font-mono text-[10.5px] tabular-nums text-muted">
-                  {speed.toFixed(2).replace(/\.?0+$/, "")}×
-                </span>
-              </div>
-              <div className="mt-2 grid grid-cols-6 gap-1">
-                {[0.5, 0.75, 1, 1.25, 1.5, 2].map((preset) => {
-                  const active = Math.abs(speed - preset) < 0.02;
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => props.onClipSpeed(clip.key, preset)}
-                      className={`focus-ring rounded-md border py-1 font-mono text-[10px] font-semibold tabular-nums transition cursor-pointer ${
-                        active
-                          ? "border-accent bg-accent text-accent-ink"
-                          : "border-line bg-surface text-muted hover:border-line-strong hover:text-ink"
-                      }`}
-                    >
-                      {preset}×
-                    </button>
-                  );
-                })}
-              </div>
-              <input
-                type="range"
-                min={0.5}
-                max={2}
-                step={0.05}
-                value={speed}
-                onChange={(e) => props.onClipSpeed(clip.key, Number(e.target.value))}
-                className="mt-1.5"
-              />
-            </div>
-
-            {/* Per-clip Transform Overrides (Flip / Rotate / Zoom) */}
-            {props.onClipTransform && (
-              <div className="mt-3 border-t border-line pt-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-ink">Clip transform</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      props.onClipTransform?.(clip.key, {
-                        flipH: false,
-                        flipV: false,
-                        rotate: 0,
-                        zoom: 1,
-                      })
-                    }
-                    className="text-[10px] font-medium text-muted hover:text-ink cursor-pointer"
-                  >
-                    Reset
-                  </button>
-                </div>
-                <div className="mt-2 grid grid-cols-3 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => props.onClipTransform?.(clip.key, { flipH: !clip.flipH })}
-                    className={`focus-ring inline-flex h-8 items-center justify-center gap-1 rounded-lg border text-[10.5px] font-semibold transition cursor-pointer ${
-                      clip.flipH
-                        ? "border-accent bg-accent text-accent-ink"
-                        : "border-line bg-surface text-ink hover:border-line-strong"
-                    }`}
-                  >
-                    <FlipHIcon className="h-3.5 w-3.5" /> H
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => props.onClipTransform?.(clip.key, { flipV: !clip.flipV })}
-                    className={`focus-ring inline-flex h-8 items-center justify-center gap-1 rounded-lg border text-[10.5px] font-semibold transition cursor-pointer ${
-                      clip.flipV
-                        ? "border-accent bg-accent text-accent-ink"
-                        : "border-line bg-surface text-ink hover:border-line-strong"
-                    }`}
-                  >
-                    <FlipVIcon className="h-3.5 w-3.5" /> V
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = (((clip.rotate ?? 0) + 90) % 360) as 0 | 90 | 180 | 270;
-                      props.onClipTransform?.(clip.key, { rotate: next });
-                    }}
-                    className="focus-ring inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-line bg-surface text-[10.5px] font-semibold text-ink transition hover:border-accent cursor-pointer"
-                  >
-                    <RotateCwIcon className="h-3.5 w-3.5" /> {clip.rotate ?? 0}°
-                  </button>
-                </div>
-                <div className="mt-2 space-y-1">
-                  <div className="flex items-center justify-between text-[10.5px] text-muted">
-                    <span>Clip zoom</span>
-                    <span className="font-mono tabular-nums text-ink">
-                      {Math.round((clip.zoom ?? 1) * 100)}%
-                    </span>
+            {/* Collapsible Inspector Sections for a cleaner, compact panel */}
+            <div className="mt-3 space-y-2">
+              <InspectorSection
+                title="Transform & Keyframes"
+                badge={
+                  clip.transformKeyframes?.length
+                    ? `${clip.transformKeyframes.length} kf`
+                    : `${Math.round((clip.zoom ?? 1) * 100)}%`
+                }
+                defaultOpen
+              >
+                {props.onClipTransform && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-medium text-muted">Flip / Rotate / Zoom</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          props.onClipTransform?.(clip.key, {
+                            flipH: false,
+                            flipV: false,
+                            rotate: 0,
+                            zoom: 1,
+                          })
+                        }
+                        className="text-[10px] font-medium text-muted hover:text-ink cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => props.onClipTransform?.(clip.key, { flipH: !clip.flipH })}
+                        className={`focus-ring inline-flex h-7 items-center justify-center gap-1 rounded-md border text-[10px] font-semibold transition cursor-pointer ${
+                          clip.flipH
+                            ? "border-accent bg-accent text-accent-ink"
+                            : "border-line bg-surface text-ink hover:border-line-strong"
+                        }`}
+                      >
+                        <FlipHIcon className="h-3 w-3" /> H
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => props.onClipTransform?.(clip.key, { flipV: !clip.flipV })}
+                        className={`focus-ring inline-flex h-7 items-center justify-center gap-1 rounded-md border text-[10px] font-semibold transition cursor-pointer ${
+                          clip.flipV
+                            ? "border-accent bg-accent text-accent-ink"
+                            : "border-line bg-surface text-ink hover:border-line-strong"
+                        }`}
+                      >
+                        <FlipVIcon className="h-3 w-3" /> V
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = (((clip.rotate ?? 0) + 90) % 360) as 0 | 90 | 180 | 270;
+                          props.onClipTransform?.(clip.key, { rotate: next });
+                        }}
+                        className="focus-ring inline-flex h-7 items-center justify-center gap-1 rounded-md border border-line bg-surface text-[10px] font-semibold text-ink transition hover:border-accent cursor-pointer"
+                      >
+                        <RotateCwIcon className="h-3 w-3" /> {clip.rotate ?? 0}°
+                      </button>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10.5px] text-muted">
+                        <span>Clip zoom</span>
+                        <span className="font-mono tabular-nums text-ink">
+                          {Math.round((clip.zoom ?? 1) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={2.5}
+                        step={0.05}
+                        value={clip.zoom ?? 1}
+                        onChange={(e) =>
+                          props.onClipTransform?.(clip.key, { zoom: Number(e.target.value) })
+                        }
+                      />
+                    </div>
+                    <div className="border-t border-line pt-2.5">
+                      <TransformKeyframeControl
+                        base={{
+                          x: 0.5,
+                          y: 0.5,
+                          scale: clip.zoom ?? 1,
+                          rotation: 0,
+                          opacity: 1,
+                        }}
+                        keyframes={clip.transformKeyframes}
+                        localTime={clipLocalTime}
+                        duration={length}
+                        onChange={(next) =>
+                          props.onClipTransform?.(clip.key, {
+                            transformKeyframes: next.length ? next : undefined,
+                          })
+                        }
+                        onChangeBaseZoom={(zoom) => props.onClipTransform?.(clip.key, { zoom })}
+                        onSeekLocal={(lt) => {
+                          if (timelineItem) props.onSeek?.(timelineItem.offset + lt);
+                        }}
+                      />
+                    </div>
                   </div>
-                  <input
-                    type="range"
-                    min={1}
-                    max={2.5}
-                    step={0.05}
-                    value={clip.zoom ?? 1}
-                    onChange={(e) =>
-                      props.onClipTransform?.(clip.key, { zoom: Number(e.target.value) })
-                    }
-                  />
-                </div>
-                <div className="mt-3 border-t border-line pt-3">
-                  <TransformKeyframeControl
-                    base={{
-                      x: 0.5,
-                      y: 0.5,
-                      scale: clip.zoom ?? 1,
-                      rotation: 0,
-                      opacity: 1,
-                    }}
-                    keyframes={clip.transformKeyframes}
-                    localTime={clipLocalTime}
-                    duration={length}
-                    onChange={(next) =>
-                      props.onClipTransform?.(clip.key, {
-                        transformKeyframes: next.length ? next : undefined,
-                      })
-                    }
-                    onChangeBaseZoom={(zoom) => props.onClipTransform?.(clip.key, { zoom })}
-                    onSeekLocal={(lt) => {
-                      if (timelineItem) props.onSeek?.(timelineItem.offset + lt);
-                    }}
-                  />
-                </div>
-                <div className="mt-3 border-t border-line pt-3">
-                  <BlurKeyframeControl
-                    label="Video Blur"
-                    baseBlur={clip.blur ?? 0}
-                    blurKeyframes={clip.blurKeyframes}
-                    time={clipLocalTime}
-                    minTime={0}
-                    maxTime={Math.max(0.1, length)}
-                    onChangeBase={(blur) => props.onClipTransform?.(clip.key, { blur })}
-                    onChangeKeyframes={(blurKeyframes) =>
-                      props.onClipTransform?.(clip.key, { blurKeyframes })
-                    }
-                    onSeek={(lt) => {
-                      if (timelineItem) props.onSeek?.(timelineItem.offset + lt);
-                    }}
-                  />
-                </div>
-                <div className="mt-3 border-t border-line pt-3">
-                  <PosterizeFpsControl
-                    compact
-                    value={clip.posterizeFps}
-                    onChange={(posterizeFps: PosterizeFps) =>
-                      props.onClipTransform?.(clip.key, { posterizeFps })
-                    }
-                  />
-                </div>
-              </div>
-            )}
+                )}
+              </InspectorSection>
 
-            {/* Precision Trim Sliders */}
-            <div className="mt-3 space-y-2 border-t border-line pt-3">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10.5px] text-muted">
-                  <span>In</span>
-                  <span className="font-mono tabular-nums text-ink">
-                    {formatTime(clip.trimStart, true)}
-                  </span>
+              <InspectorSection
+                title="Audio & Speed"
+                badge={`${isMuted ? "Mute" : `${Math.round(volume * 100)}%`} · ${speed.toFixed(2).replace(/\.?0+$/, "")}×`}
+              >
+                <div className="space-y-3">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-semibold text-ink">
+                        {t("studio.clipVolume")}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-[10px] tabular-nums text-muted">
+                          {isMuted ? "0%" : `${Math.round(volume * 100)}%`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => props.onClipToggleMute(clip.key)}
+                          className={`focus-ring inline-flex h-6 items-center gap-1 rounded-md border px-1.5 text-[10px] font-semibold transition cursor-pointer ${
+                            isMuted
+                              ? "border-amber-500/50 bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                              : "border-line bg-surface text-muted hover:text-ink"
+                          }`}
+                        >
+                          {isMuted ? <VolumeMuteIcon className="h-3 w-3" /> : <VolumeIcon className="h-3 w-3" />}
+                          {isMuted ? t("studio.unmuteClip") : t("studio.muteClip")}
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={isMuted ? 0 : volume}
+                      onChange={(e) => props.onClipVolume(clip.key, Number(e.target.value))}
+                      className="mt-1.5"
+                    />
+                  </div>
+                  <div className="border-t border-line pt-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-semibold text-ink">{t("studio.clipSpeed")}</span>
+                      <span className="font-mono text-[10px] tabular-nums text-muted">
+                        {speed.toFixed(2).replace(/\.?0+$/, "")}×
+                      </span>
+                    </div>
+                    <div className="mt-1.5 grid grid-cols-6 gap-1">
+                      {[0.5, 0.75, 1, 1.25, 1.5, 2].map((preset) => {
+                        const active = Math.abs(speed - preset) < 0.02;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => props.onClipSpeed(clip.key, preset)}
+                            className={`focus-ring rounded-md border py-1 font-mono text-[9.5px] font-semibold tabular-nums transition cursor-pointer ${
+                              active
+                                ? "border-accent bg-accent text-accent-ink"
+                                : "border-line bg-surface text-muted hover:border-line-strong hover:text-ink"
+                            }`}
+                          >
+                            {preset}×
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={2}
+                      step={0.05}
+                      value={speed}
+                      onChange={(e) => props.onClipSpeed(clip.key, Number(e.target.value))}
+                      className="mt-1.5"
+                    />
+                  </div>
                 </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.max(0.1, clip.trimEnd - 0.2)}
-                  step={0.05}
-                  value={clip.trimStart}
-                  onChange={(e) =>
-                    props.onClipTrim(clip.key, Number(e.target.value), clip.trimEnd)
-                  }
-                />
-              </div>
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10.5px] text-muted">
-                  <span>Out</span>
-                  <span className="font-mono tabular-nums text-ink">
-                    {formatTime(clip.trimEnd, true)}
-                  </span>
+              </InspectorSection>
+
+              {props.onClipTransform && (
+                <InspectorSection
+                  title="Blur & Posterize"
+                  badge={clip.blur || clip.blurKeyframes?.length || clip.posterizeFps ? "Aktif" : undefined}
+                >
+                  <div className="space-y-3">
+                    <BlurKeyframeControl
+                      label="Video Blur"
+                      baseBlur={clip.blur ?? 0}
+                      blurKeyframes={clip.blurKeyframes}
+                      time={clipLocalTime}
+                      minTime={0}
+                      maxTime={Math.max(0.1, length)}
+                      onChangeBase={(blur) => props.onClipTransform?.(clip.key, { blur })}
+                      onChangeKeyframes={(blurKeyframes) =>
+                        props.onClipTransform?.(clip.key, { blurKeyframes })
+                      }
+                      onSeek={(lt) => {
+                        if (timelineItem) props.onSeek?.(timelineItem.offset + lt);
+                      }}
+                    />
+                    <div className="border-t border-line pt-2.5">
+                      <PosterizeFpsControl
+                        compact
+                        value={clip.posterizeFps}
+                        onChange={(posterizeFps: PosterizeFps) =>
+                          props.onClipTransform?.(clip.key, { posterizeFps })
+                        }
+                      />
+                    </div>
+                  </div>
+                </InspectorSection>
+              )}
+
+              <InspectorSection
+                title="Trim In / Out"
+                badge={`${formatTime(clip.trimStart, true)}–${formatTime(clip.trimEnd, true)}`}
+              >
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] text-muted">
+                      <span>In</span>
+                      <span className="font-mono tabular-nums text-ink">{formatTime(clip.trimStart, true)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(0.1, clip.trimEnd - 0.2)}
+                      step={0.05}
+                      value={clip.trimStart}
+                      onChange={(e) => props.onClipTrim(clip.key, Number(e.target.value), clip.trimEnd)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] text-muted">
+                      <span>Out</span>
+                      <span className="font-mono tabular-nums text-ink">{formatTime(clip.trimEnd, true)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={Math.min(assetDuration, clip.trimStart + 0.2)}
+                      max={assetDuration}
+                      step={0.05}
+                      value={clip.trimEnd}
+                      onChange={(e) => props.onClipTrim(clip.key, clip.trimStart, Number(e.target.value))}
+                    />
+                  </div>
                 </div>
-                <input
-                  type="range"
-                  min={Math.min(assetDuration, clip.trimStart + 0.2)}
-                  max={assetDuration}
-                  step={0.05}
-                  value={clip.trimEnd}
-                  onChange={(e) =>
-                    props.onClipTrim(clip.key, clip.trimStart, Number(e.target.value))
-                  }
+              </InspectorSection>
+
+              <InspectorSection title="Frame & Background">
+                <VideoFramePanel
+                  hasSource
+                  frame={props.videoFrame}
+                  onChange={props.onFrameChange}
                 />
-              </div>
+              </InspectorSection>
+
+              {props.onOpenAiTool && !clip.nestedId && (
+                <InspectorSection title="Smart AI Tools" defaultOpen>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => props.onOpenAiTool?.("bg")}
+                      className="focus-ring flex flex-col items-center gap-1 rounded-lg border border-line bg-surface px-1 py-2 text-[10px] font-semibold text-ink transition hover:border-accent cursor-pointer"
+                    >
+                      <Eraser className="h-3.5 w-3.5 text-accent" />
+                      <span className="truncate">BG Cut</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => props.onOpenAiTool?.("face")}
+                      disabled={clip.asset.kind !== "video"}
+                      className="focus-ring flex flex-col items-center gap-1 rounded-lg border border-line bg-surface px-1 py-2 text-[10px] font-semibold text-ink transition hover:border-accent disabled:opacity-40 cursor-pointer"
+                    >
+                      <ScanFace className="h-3.5 w-3.5 text-accent" />
+                      <span className="truncate">Track Face</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => props.onOpenAiTool?.("clip")}
+                      disabled={clip.asset.kind !== "video"}
+                      className="focus-ring flex flex-col items-center gap-1 rounded-lg border border-line bg-surface px-1 py-2 text-[10px] font-semibold text-ink transition hover:border-accent disabled:opacity-40 cursor-pointer"
+                    >
+                      <Scissors className="h-3.5 w-3.5 text-accent" />
+                      <span className="truncate">Auto Clip</span>
+                    </button>
+                  </div>
+                </InspectorSection>
+              )}
             </div>
 
             <button
@@ -1055,14 +1166,6 @@ export default function StudioInspector(props: Props) {
               <TrashIcon className="h-3.5 w-3.5" /> {t("studio.delete")}
             </button>
           </section>
-
-          <div className="border-t border-line pt-4">
-            <VideoFramePanel
-              hasSource
-              frame={props.videoFrame}
-              onChange={props.onFrameChange}
-            />
-          </div>
         </div>
       );
     }

@@ -10,13 +10,16 @@ import {
   freeVideoClipLength,
   MAX_CLIPS,
   MAX_TRANSITION,
+  TRANSITION_DRAG_TYPE,
   normalizeTracks,
   sfxClipLength,
   type AdjustmentLayer,
+  type BezierCurve,
   type Clip,
   type ClipTransition,
   type FreeVideoClip,
   type ImageOverlay,
+  type KeyframeEasing,
   type MediaAsset,
   type NestedSequence,
   type SfxClip,
@@ -26,6 +29,7 @@ import {
 } from "@/lib/types";
 import { TRANSITIONS } from "@/lib/transitions";
 import { MEDIA_LIBRARY_DRAG_TYPE } from "./SourceCard";
+import { EasingControlButton, EasingCurveGlyph } from "./EasingPicker";
 import {
   getAudioWaveform,
   getVideoFilmstrip,
@@ -51,10 +55,12 @@ import {
   XIcon,
   ZoomInIcon,
   ZoomOutIcon,
+  KeyboardIcon,
 } from "./icons";
 import { useI18n } from "@/lib/i18n";
 
 import {
+  Captions,
   ChevronDown as LucideChevronDown,
   ChevronLeft as LucideChevronLeft,
   ChevronUp as LucideChevronUp,
@@ -192,6 +198,16 @@ type DragState =
       mode: "track-reorder";
       trackId: string;
       targetTrackId: string | null;
+    }
+  | {
+      mode: "transition-duration";
+      clipKey: string;
+      edge: "left" | "right";
+      startX: number;
+      origDuration: number;
+      type: string;
+      easing?: KeyframeEasing;
+      bezier?: BezierCurve;
     };
 
 type Props = {
@@ -266,6 +282,9 @@ type Props = {
   onLayerTrackChange?: (layerId: string, trackId: string) => void;
   onOverlayTrackChange?: (overlayId: string, trackId: string) => void;
   onDropMediaAsset?: (asset: MediaAsset, target: "video" | "overlay", dropTime: number) => void;
+  zoomCommand?: { id: number; action: "in" | "out" | "fit" } | null;
+  onOpenShortcuts?: () => void;
+  onOpenCaptions?: () => void;
 };
 
 const QUICK_TRANSITIONS: { id: string; label: string }[] = [
@@ -283,8 +302,8 @@ const QUICK_TRANSITIONS: { id: string; label: string }[] = [
   { id: "flash", label: "Flash" },
 ];
 
-const MIN_PX_PER_SEC = 18;
-const MAX_PX_PER_SEC = 220;
+const MIN_PX_PER_SEC = 10;
+const MAX_PX_PER_SEC = 400;
 const MIN_CLIP_SEC = 0.2;
 const MIN_TEXT_SEC = 0.3;
 const SNAP_PX = 8;
@@ -364,6 +383,9 @@ export default function StudioTimeline({
   onLayerTrackChange,
   onOverlayTrackChange,
   onDropMediaAsset,
+  zoomCommand,
+  onOpenShortcuts,
+  onOpenCaptions,
 }: Props) {
   const { t, lang } = useI18n();
   const isId = lang === "id";
@@ -386,11 +408,56 @@ export default function StudioTimeline({
     overId: string | null;
   } | null>(null);
   const [mediaDropTarget, setMediaDropTarget] = useState<null | "video" | "overlay">(null);
+  const [transitionDragActive, setTransitionDragActive] = useState(false);
+  const [transitionDropClipKey, setTransitionDropClipKey] = useState<string | null>(null);
   const [filmstrips, setFilmstrips] = useState<Record<string, string[]>>({});
   const [waveform, setWaveform] = useState<number[]>([]);
   const [sfxWaveforms, setSfxWaveforms] = useState<Record<string, number[]>>({});
   const [openSeam, setOpenSeam] = useState<{ clipKey: string; left: number; bottom: number } | null>(null);
   const fittedRef = useRef(false);
+
+  useEffect(() => {
+    const clearDrag = () => {
+      setTransitionDragActive(false);
+      setTransitionDropClipKey(null);
+      setMediaDropTarget(null);
+    };
+    window.addEventListener("dragend", clearDrag);
+    window.addEventListener("drop", clearDrag);
+    return () => {
+      window.removeEventListener("dragend", clearDrag);
+      window.removeEventListener("drop", clearDrag);
+    };
+  }, []);
+
+  const applyDroppedTransition = useCallback(
+    (clipKey: string, raw: string) => {
+      if (!onTransitionChange || !raw) return false;
+      try {
+        const parsed = JSON.parse(raw) as Partial<ClipTransition>;
+        if (!parsed || typeof parsed.type !== "string") return false;
+        const duration =
+          typeof parsed.duration === "number" && Number.isFinite(parsed.duration)
+            ? clamp(Math.round(parsed.duration * 20) / 20, 0.15, MAX_TRANSITION)
+            : 0.6;
+        const next: ClipTransition = {
+          type: parsed.type,
+          duration,
+          easing: parsed.easing ?? "easeInOutCubic",
+          bezier: parsed.bezier,
+        };
+        onTransitionChange(clipKey, next);
+        onSelect({ kind: "transition", clipKey });
+        if (next.type !== "none" && onTransitionPreview) {
+          window.setTimeout(() => onTransitionPreview(clipKey), 50);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [onTransitionChange, onSelect, onTransitionPreview],
+  );
 
   // Bottom-to-top track order matches Canvas compositor; reverse for top-to-bottom timeline display.
   const orderedTracks = useMemo(() => normalizeTracks(tracks), [tracks]);
@@ -407,7 +474,9 @@ export default function StudioTimeline({
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (popoverRef.current?.contains(target)) return;
-      if ((target as HTMLElement | null)?.closest?.("[data-seam-btn]")) return;
+      const el = target as HTMLElement | null;
+      if (el?.closest?.("[data-seam-btn]")) return;
+      if (el?.closest?.("[role='dialog']")) return;
       setOpenSeam(null);
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -437,6 +506,49 @@ export default function StudioTimeline({
     return () => ro.disconnect();
   }, []);
 
+  const pxPerSecRef = useRef(pxPerSec);
+  pxPerSecRef.current = pxPerSec;
+  const lastZoomCmdRef = useRef<number>(-1);
+
+  const zoomToAtAnchor = useCallback((nextPxRaw: number, anchorClientX?: number) => {
+    const scroller = scrollRef.current;
+    const prevPx = pxPerSecRef.current;
+    const nextPx = clamp(Math.round(nextPxRaw), MIN_PX_PER_SEC, MAX_PX_PER_SEC);
+    if (nextPx === prevPx) return;
+    if (scroller && prevPx > 0) {
+      const rect = scroller.getBoundingClientRect();
+      const offsetInView =
+        anchorClientX !== undefined
+          ? clamp(anchorClientX - rect.left, 0, scroller.clientWidth)
+          : clamp(time * prevPx - scroller.scrollLeft, 0, scroller.clientWidth);
+      const anchorTime = (scroller.scrollLeft + offsetInView) / prevPx;
+      pxPerSecRef.current = nextPx;
+      setPxPerSec(nextPx);
+      requestAnimationFrame(() => {
+        if (scrollRef.current) {
+          scrollRef.current.scrollLeft = Math.max(0, anchorTime * nextPx - offsetInView);
+        }
+      });
+      return;
+    }
+    setPxPerSec(nextPx);
+  }, [time]);
+
+  // Ctrl/Cmd + Wheel zoom anchored under the mouse pointer
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+      zoomToAtAnchor(pxPerSecRef.current * factor, event.clientX);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [zoomToAtAnchor]);
+
   const fitTimeline = useCallback(() => {
     const target = clamp(
       (viewportWidth - 24) / Math.max(1, totalDuration || 10),
@@ -445,6 +557,18 @@ export default function StudioTimeline({
     );
     setPxPerSec(Math.round(target));
   }, [viewportWidth, totalDuration]);
+
+  useEffect(() => {
+    if (!zoomCommand || zoomCommand.id === lastZoomCmdRef.current) return;
+    lastZoomCmdRef.current = zoomCommand.id;
+    if (zoomCommand.action === "fit") {
+      fitTimeline();
+    } else if (zoomCommand.action === "in") {
+      zoomToAtAnchor(pxPerSecRef.current * 1.3);
+    } else if (zoomCommand.action === "out") {
+      zoomToAtAnchor(pxPerSecRef.current / 1.3);
+    }
+  }, [zoomCommand, fitTimeline, zoomToAtAnchor]);
 
   useEffect(() => {
     if (clips.length > 0 && !fittedRef.current) {
@@ -896,6 +1020,18 @@ export default function StudioTimeline({
         onSeek(nextGlobal);
         return;
       }
+      if (drag.mode === "transition-duration") {
+        const delta = drag.edge === "right" ? deltaSec : -deltaSec;
+        const nextDuration = Math.round(clamp(drag.origDuration + delta, 0.15, MAX_TRANSITION) * 20) / 20;
+        setSnapGuideTime(null);
+        onTransitionChange?.(drag.clipKey, {
+          type: drag.type,
+          duration: nextDuration,
+          easing: drag.easing ?? "easeInOutCubic",
+          bezier: drag.bezier,
+        });
+        return;
+      }
       if (drag.mode === "music-offset") {
         if (drag.musicDuration <= 0.1) return;
         let nextOffset = drag.origOffset - deltaSec;
@@ -1103,7 +1239,7 @@ export default function StudioTimeline({
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
     };
-  }, [clientXToTime, pxPerSec, snapTime, totalDuration, onClipTrim, onClipReorder, onClipKeyframeTime, onExtraVideoKeyframeTime, onLayerTiming, onLayerTrackChange, onOverlayTiming, onOverlayKeyframeTime, onOverlayTrackChange, onAdjustmentTiming, onAdjustmentKeyframeTime, onKeyframeTime, onMusicOffset, onSfxTiming, onExtraVideoTiming, onReorderTracks, onSeek]);
+  }, [clientXToTime, pxPerSec, snapTime, totalDuration, onClipTrim, onClipReorder, onClipKeyframeTime, onExtraVideoKeyframeTime, onLayerTiming, onLayerTrackChange, onOverlayTiming, onOverlayKeyframeTime, onOverlayTrackChange, onAdjustmentTiming, onAdjustmentKeyframeTime, onKeyframeTime, onMusicOffset, onSfxTiming, onExtraVideoTiming, onReorderTracks, onTransitionChange, onSeek]);
 
   // Compute waveform bars shifted by musicOffset across the visible project duration.
   const displayedBars = useMemo(() => {
@@ -1240,6 +1376,23 @@ export default function StudioTimeline({
             <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-line" />
           )}
 
+          {onOpenCaptions && (
+            <button
+              type="button"
+              onClick={onOpenCaptions}
+              disabled={!clips.length && !sfxClips.length && !extraVideoClips.length}
+              title={
+                isId
+                  ? "Auto-Caption speech-to-text dari audio timeline"
+                  : "Speech-to-text auto-captions from timeline audio"
+              }
+              className="focus-ring inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-accent/35 bg-accent/10 px-2 text-[11px] font-semibold text-accent whitespace-nowrap transition hover:bg-accent/20 disabled:opacity-35 cursor-pointer"
+            >
+              <Captions className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{isId ? "Caption" : "Captions"}</span>
+            </button>
+          )}
+
           {onAddAdjustment && (
             <button
               type="button"
@@ -1301,26 +1454,42 @@ export default function StudioTimeline({
         <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
-            onClick={() =>
-              setPxPerSec((v) => clamp(Math.round(v / 1.3), MIN_PX_PER_SEC, MAX_PX_PER_SEC))
-            }
+            onClick={() => zoomToAtAnchor(pxPerSec / 1.3)}
             disabled={pxPerSec <= MIN_PX_PER_SEC}
-            title={t("studio.zoomOut")}
+            title={`${t("studio.zoomOut")} (-)`}
             aria-label={t("studio.zoomOut")}
             className="focus-ring grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-ink/[0.06] hover:text-ink disabled:opacity-30 cursor-pointer"
           >
             <ZoomOutIcon className="h-3.5 w-3.5" />
           </button>
-          <span className="hidden w-11 text-center font-mono text-[10.5px] tabular-nums text-muted sm:inline">
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            aria-label={isId ? "Zoom timeline" : "Timeline zoom"}
+            title={isId ? "Geser untuk zoom timeline (Ctrl+Scroll)" : "Drag to zoom timeline (Ctrl/Cmd+Scroll)"}
+            value={Math.round(
+              (Math.log(pxPerSec / MIN_PX_PER_SEC) /
+                Math.log(MAX_PX_PER_SEC / MIN_PX_PER_SEC)) *
+                100,
+            )}
+            onChange={(e) => {
+              const pct = Number(e.target.value) / 100;
+              const nextPx =
+                MIN_PX_PER_SEC * Math.pow(MAX_PX_PER_SEC / MIN_PX_PER_SEC, pct);
+              zoomToAtAnchor(nextPx);
+            }}
+            className="hidden h-1 w-16 cursor-pointer accent-accent sm:inline-block"
+          />
+          <span className="hidden w-10 text-center font-mono text-[10.5px] tabular-nums text-muted md:inline">
             {zoomPercent}%
           </span>
           <button
             type="button"
-            onClick={() =>
-              setPxPerSec((v) => clamp(Math.round(v * 1.3), MIN_PX_PER_SEC, MAX_PX_PER_SEC))
-            }
+            onClick={() => zoomToAtAnchor(pxPerSec * 1.3)}
             disabled={pxPerSec >= MAX_PX_PER_SEC}
-            title={t("studio.zoomIn")}
+            title={`${t("studio.zoomIn")} (+)`}
             aria-label={t("studio.zoomIn")}
             className="focus-ring grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-ink/[0.06] hover:text-ink disabled:opacity-30 cursor-pointer"
           >
@@ -1329,12 +1498,23 @@ export default function StudioTimeline({
           <button
             type="button"
             onClick={fitTimeline}
-            title={t("studio.fit")}
+            title={`${t("studio.fit")} (0 / Shift+Z)`}
             className="focus-ring inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-line bg-paper px-2 text-[10.5px] font-semibold text-ink whitespace-nowrap transition hover:border-line-strong cursor-pointer"
           >
             <FitIcon className="h-3 w-3" />
             <span>{t("studio.fit")}</span>
           </button>
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              onClick={onOpenShortcuts}
+              title={isId ? "Pintasan keyboard (?)" : "Keyboard shortcuts (?)"}
+              aria-label={isId ? "Pintasan keyboard" : "Keyboard shortcuts"}
+              className="focus-ring grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-line bg-paper text-muted transition hover:border-line-strong hover:text-ink cursor-pointer"
+            >
+              <KeyboardIcon className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -1541,7 +1721,14 @@ export default function StudioTimeline({
         <div
           ref={scrollRef}
           onDragOver={(event) => {
-            if (!onDropMediaAsset || !event.dataTransfer.types.includes(MEDIA_LIBRARY_DRAG_TYPE)) return;
+            const types = event.dataTransfer.types;
+            if (onTransitionChange && types.includes(TRANSITION_DRAG_TYPE)) {
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "copy";
+              if (!transitionDragActive) setTransitionDragActive(true);
+              return;
+            }
+            if (!onDropMediaAsset || !types.includes(MEDIA_LIBRARY_DRAG_TYPE)) return;
             event.preventDefault();
             event.dataTransfer.dropEffect = "copy";
             const el = (event.target as HTMLElement | null)?.closest("[data-track-kind]");
@@ -1552,10 +1739,40 @@ export default function StudioTimeline({
           onDragLeave={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
               setMediaDropTarget(null);
+              setTransitionDragActive(false);
+              setTransitionDropClipKey(null);
             }
           }}
           onDrop={(event) => {
-            if (!onDropMediaAsset || !event.dataTransfer.types.includes(MEDIA_LIBRARY_DRAG_TYPE)) return;
+            const types = event.dataTransfer.types;
+            if (onTransitionChange && types.includes(TRANSITION_DRAG_TYPE)) {
+              event.preventDefault();
+              event.stopPropagation();
+              const raw = event.dataTransfer.getData(TRANSITION_DRAG_TYPE);
+              const hoveredKey = transitionDropClipKey;
+              setTransitionDragActive(false);
+              setTransitionDropClipKey(null);
+              if (hoveredKey) {
+                applyDroppedTransition(hoveredKey, raw);
+                return;
+              }
+              const dropTime = clientXToTime(event.clientX);
+              let nearest: { clipKey: string; distPx: number } | null = null;
+              for (const it of timeline) {
+                if (it.index === 0) continue;
+                const seamCenter = it.offset + it.transitionIn / 2;
+                const distPx = Math.abs(dropTime - seamCenter) * pxPerSec;
+                const maxDist = Math.max(44, (it.transitionIn * pxPerSec) / 2 + 24);
+                if (distPx <= maxDist && (!nearest || distPx < nearest.distPx)) {
+                  nearest = { clipKey: it.clip.key, distPx };
+                }
+              }
+              if (nearest) {
+                applyDroppedTransition(nearest.clipKey, raw);
+              }
+              return;
+            }
+            if (!onDropMediaAsset || !types.includes(MEDIA_LIBRARY_DRAG_TYPE)) return;
             event.preventDefault();
             event.stopPropagation();
             const raw = event.dataTransfer.getData(MEDIA_LIBRARY_DRAG_TYPE);
@@ -1576,7 +1793,7 @@ export default function StudioTimeline({
             }
           }}
           className={`relative min-w-0 flex-1 overflow-x-auto overflow-y-hidden transition ${
-            mediaDropTarget ? "ring-2 ring-inset ring-accent/70 bg-accent/[0.04]" : ""
+            mediaDropTarget || transitionDragActive ? "ring-2 ring-inset ring-accent/70 bg-accent/[0.04]" : ""
           }`}
         >
           {mediaDropTarget && (
@@ -1584,6 +1801,13 @@ export default function StudioTimeline({
               {mediaDropTarget === "overlay"
                 ? "Lepaskan untuk tambah ke Track Gambar / Overlay"
                 : "Lepaskan untuk tambah ke Timeline Utama"}
+            </div>
+          )}
+          {transitionDragActive && (
+            <div className="pointer-events-none sticky left-2 top-2 z-30 inline-flex rounded-md border border-accent/70 bg-surface/95 px-2.5 py-1 text-[10.5px] font-semibold text-accent shadow-md">
+              {isId
+                ? "Lepaskan transisi di potongan antara dua klip"
+                : "Drop transition on any cut between clips"}
             </div>
           )}
           <div
@@ -2439,46 +2663,217 @@ export default function StudioTimeline({
                           const trName = hasTransition
                             ? TRANSITIONS.find((tr) => tr.id === clip.transition.type)?.name ?? clip.transition.type
                             : null;
+                          const curEasing = clip.transition.easing ?? "easeInOutCubic";
                           const tip = trName
-                            ? `${trName} · ${item.transitionIn.toFixed(1)}s`
+                            ? `${trName} · ${item.transitionIn.toFixed(2).replace(/\.?0+$/, "")}s · ${curEasing}`
                             : t("studio.transitionTitle");
                           const isPopoverOpen = openSeam?.clipKey === clip.key;
+                          const overlapWidth = hasTransition ? Math.max(12, item.transitionIn * pxPerSec) : 0;
+                          const isDropHover = transitionDropClipKey === clip.key;
+                          const openSeamPopover = (anchorEl: HTMLElement) => {
+                            onSelect({ kind: "transition", clipKey: clip.key });
+                            if (!onTransitionChange) return;
+                            if (isPopoverOpen) {
+                              setOpenSeam(null);
+                              return;
+                            }
+                            const rect = anchorEl.getBoundingClientRect();
+                            const popW = 276;
+                            const leftPos = clamp(
+                              rect.left + rect.width / 2 - popW / 2,
+                              8,
+                              window.innerWidth - popW - 8,
+                            );
+                            const bottomPos = Math.max(8, window.innerHeight - rect.top + 8);
+                            setOpenSeam({ clipKey: clip.key, left: leftPos, bottom: bottomPos });
+                          };
                           return (
-                            <button
-                              type="button"
-                              data-seam-btn
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                onSelect({ kind: "transition", clipKey: clip.key });
-                                if (!onTransitionChange) return;
-                                if (isPopoverOpen) {
-                                  setOpenSeam(null);
-                                  return;
-                                }
-                                const rect = event.currentTarget.getBoundingClientRect();
-                                const popW = 264;
-                                const leftPos = clamp(
-                                  rect.left + rect.width / 2 - popW / 2,
-                                  8,
-                                  window.innerWidth - popW - 8,
-                                );
-                                const bottomPos = Math.max(8, window.innerHeight - rect.top + 8);
-                                setOpenSeam({ clipKey: clip.key, left: leftPos, bottom: bottomPos });
-                              }}
-                              title={tip}
-                              aria-label={tip}
-                              aria-expanded={isPopoverOpen}
-                              style={{ left: left + (item.transitionIn * pxPerSec) / 2 }}
-                              className={`focus-ring absolute top-1/2 z-20 grid h-6 w-6 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-[6px] border shadow-sm transition cursor-pointer ${
-                                isTransitionSelected || isPopoverOpen
-                                  ? "border-accent bg-accent text-accent-ink scale-110"
-                                  : hasTransition
-                                    ? "border-accent bg-surface text-accent hover:bg-accent hover:text-accent-ink"
-                                    : "border-line-strong bg-surface/95 text-muted hover:border-accent hover:text-ink"
-                              }`}
-                            >
-                              <TransitionIcon className="h-3 w-3" />
-                            </button>
+                            <>
+                              {/* Active transition overlap band with edge-resize duration handles & easing curve glyph */}
+                              {hasTransition && (
+                                <div
+                                  data-seam-btn
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    openSeamPopover(event.currentTarget);
+                                  }}
+                                  onDragOver={(event) => {
+                                    if (!onTransitionChange || !event.dataTransfer.types.includes(TRANSITION_DRAG_TYPE)) return;
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    event.dataTransfer.dropEffect = "copy";
+                                    if (!transitionDragActive) setTransitionDragActive(true);
+                                    if (transitionDropClipKey !== clip.key) setTransitionDropClipKey(clip.key);
+                                  }}
+                                  onDragLeave={(event) => {
+                                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                                      setTransitionDropClipKey((prev) => (prev === clip.key ? null : prev));
+                                    }
+                                  }}
+                                  onDrop={(event) => {
+                                    if (!onTransitionChange || !event.dataTransfer.types.includes(TRANSITION_DRAG_TYPE)) return;
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    const raw = event.dataTransfer.getData(TRANSITION_DRAG_TYPE);
+                                    setTransitionDragActive(false);
+                                    setTransitionDropClipKey(null);
+                                    applyDroppedTransition(clip.key, raw);
+                                  }}
+                                  style={{
+                                    left,
+                                    width: overlapWidth,
+                                    backgroundImage:
+                                      "repeating-linear-gradient(-45deg, color-mix(in srgb, var(--color-accent) 30%, transparent), color-mix(in srgb, var(--color-accent) 30%, transparent) 4px, color-mix(in srgb, var(--color-accent) 10%, transparent) 4px, color-mix(in srgb, var(--color-accent) 10%, transparent) 8px)",
+                                  }}
+                                  title={`${tip} · ${isId ? "Geser tepi untuk ubah durasi" : "Drag edges to resize duration"}`}
+                                  className={`group/tr absolute top-1 bottom-1 z-[15] flex items-end justify-center rounded-md border backdrop-blur-[1px] transition cursor-pointer ${
+                                    isDropHover
+                                      ? "border-accent bg-accent/25 shadow-[0_0_0_2px_var(--color-accent)]"
+                                      : isTransitionSelected || isPopoverOpen
+                                        ? "border-accent shadow-[0_0_0_1.5px_var(--color-accent)]"
+                                        : "border-accent/60 hover:border-accent"
+                                  }`}
+                                >
+                                  {overlapWidth >= 46 && (
+                                    <span className="pointer-events-none mb-1 inline-flex items-center gap-1 rounded bg-surface/90 px-1 py-0.5 font-mono text-[8.5px] font-semibold leading-none text-accent shadow-sm">
+                                      <EasingCurveGlyph
+                                        easing={curEasing}
+                                        bezier={clip.transition.bezier}
+                                        className="h-2.5 w-3.5 shrink-0"
+                                      />
+                                      {overlapWidth >= 82 && (
+                                        <span>{item.transitionIn.toFixed(2).replace(/\.?0+$/, "")}s</span>
+                                      )}
+                                    </span>
+                                  )}
+
+                                  {onTransitionChange && (
+                                    <>
+                                      <span
+                                        onPointerDown={(event) => {
+                                          event.stopPropagation();
+                                          onSelect({ kind: "transition", clipKey: clip.key });
+                                          dragRef.current = {
+                                            mode: "transition-duration",
+                                            clipKey: clip.key,
+                                            edge: "left",
+                                            startX: event.clientX,
+                                            origDuration: clip.transition.duration,
+                                            type: clip.transition.type,
+                                            easing: clip.transition.easing,
+                                            bezier: clip.transition.bezier,
+                                          };
+                                          event.preventDefault();
+                                        }}
+                                        onClick={(event) => event.stopPropagation()}
+                                        aria-label={isId ? "Ubah durasi transisi (kiri)" : "Resize transition duration (left)"}
+                                        className="absolute -left-1 top-0 bottom-0 z-10 w-2.5 cursor-ew-resize touch-none rounded-l-md bg-transparent transition hover:bg-accent/70 group-hover/tr:bg-accent/40"
+                                      />
+                                      <span
+                                        onPointerDown={(event) => {
+                                          event.stopPropagation();
+                                          onSelect({ kind: "transition", clipKey: clip.key });
+                                          dragRef.current = {
+                                            mode: "transition-duration",
+                                            clipKey: clip.key,
+                                            edge: "right",
+                                            startX: event.clientX,
+                                            origDuration: clip.transition.duration,
+                                            type: clip.transition.type,
+                                            easing: clip.transition.easing,
+                                            bezier: clip.transition.bezier,
+                                          };
+                                          event.preventDefault();
+                                        }}
+                                        onClick={(event) => event.stopPropagation()}
+                                        aria-label={isId ? "Ubah durasi transisi (kanan)" : "Resize transition duration (right)"}
+                                        className="absolute -right-1 top-0 bottom-0 z-10 w-2.5 cursor-ew-resize touch-none rounded-r-md bg-transparent transition hover:bg-accent/70 group-hover/tr:bg-accent/40"
+                                      />
+                                    </>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* Drag-and-drop seam target overlay */}
+                              {onTransitionChange && (transitionDragActive || isDropHover) && (
+                                <div
+                                  onDragOver={(event) => {
+                                    if (!event.dataTransfer.types.includes(TRANSITION_DRAG_TYPE)) return;
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    event.dataTransfer.dropEffect = "copy";
+                                    if (!transitionDragActive) setTransitionDragActive(true);
+                                    if (transitionDropClipKey !== clip.key) setTransitionDropClipKey(clip.key);
+                                  }}
+                                  onDragLeave={(event) => {
+                                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                                      setTransitionDropClipKey((prev) => (prev === clip.key ? null : prev));
+                                    }
+                                  }}
+                                  onDrop={(event) => {
+                                    if (!event.dataTransfer.types.includes(TRANSITION_DRAG_TYPE)) return;
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    const raw = event.dataTransfer.getData(TRANSITION_DRAG_TYPE);
+                                    setTransitionDragActive(false);
+                                    setTransitionDropClipKey(null);
+                                    applyDroppedTransition(clip.key, raw);
+                                  }}
+                                  style={{
+                                    left: left + (hasTransition ? overlapWidth / 2 : 0),
+                                    width: Math.max(52, overlapWidth + 12),
+                                  }}
+                                  className={`absolute top-0.5 bottom-0.5 z-[25] flex -translate-x-1/2 items-center justify-center rounded-lg border-2 border-dashed transition ${
+                                    isDropHover
+                                      ? "border-accent bg-accent/25 shadow-[0_0_14px_color-mix(in_srgb,var(--color-accent)_45%,transparent)] scale-[1.03]"
+                                      : "border-accent/65 bg-accent/10"
+                                  }`}
+                                >
+                                  <span className="pointer-events-none rounded bg-surface/95 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wide text-accent shadow-sm">
+                                    {isDropHover ? (isId ? "Lepas" : "Drop") : "+"}
+                                  </span>
+                                </div>
+                              )}
+
+                              <button
+                                type="button"
+                                data-seam-btn
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  openSeamPopover(event.currentTarget);
+                                }}
+                                onDragOver={(event) => {
+                                  if (!onTransitionChange || !event.dataTransfer.types.includes(TRANSITION_DRAG_TYPE)) return;
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  event.dataTransfer.dropEffect = "copy";
+                                  if (!transitionDragActive) setTransitionDragActive(true);
+                                  if (transitionDropClipKey !== clip.key) setTransitionDropClipKey(clip.key);
+                                }}
+                                onDrop={(event) => {
+                                  if (!onTransitionChange || !event.dataTransfer.types.includes(TRANSITION_DRAG_TYPE)) return;
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  const raw = event.dataTransfer.getData(TRANSITION_DRAG_TYPE);
+                                  setTransitionDragActive(false);
+                                  setTransitionDropClipKey(null);
+                                  applyDroppedTransition(clip.key, raw);
+                                }}
+                                title={tip}
+                                aria-label={tip}
+                                aria-expanded={isPopoverOpen}
+                                style={{ left: left + overlapWidth / 2 }}
+                                className={`focus-ring absolute top-1/2 z-20 grid h-6 w-6 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-[6px] border shadow-sm transition cursor-pointer ${
+                                  isDropHover || isTransitionSelected || isPopoverOpen
+                                    ? "border-accent bg-accent text-accent-ink scale-110"
+                                    : hasTransition
+                                      ? "border-accent bg-surface text-accent hover:bg-accent hover:text-accent-ink"
+                                      : "border-line-strong bg-surface/95 text-muted hover:border-accent hover:text-ink"
+                                }`}
+                              >
+                                <TransitionIcon className="h-3 w-3" />
+                              </button>
+                            </>
                           );
                         })()}
                       </div>
@@ -2759,7 +3154,7 @@ export default function StudioTimeline({
             role="dialog"
             aria-label={isId ? "Pilih transisi cepat" : "Quick transition picker"}
             style={{ left: openSeam.left, bottom: openSeam.bottom }}
-            className="fixed z-50 w-[264px] rounded-xl border border-line-strong bg-surface p-2.5 shadow-2xl"
+            className="fixed z-50 w-[276px] rounded-xl border border-line-strong bg-surface p-2.5 shadow-2xl"
           >
             <div className="mb-2 flex items-center justify-between border-b border-line pb-1.5">
               <span className="font-mono text-[10.5px] font-semibold text-ink">
@@ -2792,6 +3187,8 @@ export default function StudioTimeline({
                       onTransitionChange(seamClip.key, {
                         type: opt.id,
                         duration: seamClip.transition.duration || 0.6,
+                        easing: seamClip.transition.easing ?? "easeInOutCubic",
+                        bezier: seamClip.transition.bezier,
                       });
                       if (opt.id !== "none" && onTransitionPreview) {
                         window.setTimeout(() => onTransitionPreview(seamClip.key), 50);
@@ -2812,23 +3209,38 @@ export default function StudioTimeline({
             <div className="mt-2 flex items-center gap-2 border-t border-line pt-2">
               <input
                 type="range"
-                min={0.2}
+                min={0.15}
                 max={MAX_TRANSITION}
-                step={0.1}
+                step={0.05}
                 disabled={!seamActive}
                 value={seamClip.transition.duration}
                 onChange={(event) =>
                   onTransitionChange(seamClip.key, {
-                    type: seamClip.transition.type,
+                    ...seamClip.transition,
                     duration: Number(event.target.value),
                   })
                 }
                 className="focus-ring flex-1 disabled:opacity-35"
                 aria-label={isId ? "Durasi transisi" : "Transition duration"}
               />
-              <span className="w-7 text-right font-mono text-[10px] tabular-nums text-muted">
-                {seamClip.transition.duration.toFixed(1)}s
+              <span className="w-9 text-right font-mono text-[10px] tabular-nums text-muted">
+                {seamClip.transition.duration.toFixed(2)}s
               </span>
+            </div>
+
+            <div className={`mt-2 ${!seamActive ? "pointer-events-none opacity-45" : ""}`}>
+              <EasingControlButton
+                label={isId ? "Kurva easing" : "Ease curve"}
+                value={seamClip.transition.easing ?? "easeInOutCubic"}
+                bezier={seamClip.transition.bezier}
+                onChange={(nextEasing, nextBezier) =>
+                  onTransitionChange(seamClip.key, {
+                    ...seamClip.transition,
+                    easing: nextEasing,
+                    bezier: nextBezier,
+                  })
+                }
+              />
             </div>
 
             <div className="mt-2 flex items-center justify-between gap-1.5">

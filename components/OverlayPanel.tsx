@@ -5,7 +5,9 @@ import { clamp, formatTime, uid } from "@/lib/format";
 import { BUILTIN_STICKERS, type StickerItem } from "@/lib/stickers";
 import { ensureOverlayImage } from "@/lib/render";
 import {
+  getKeyframePropEasing,
   isOverlayLoopEffect,
+  keyframeHasProp,
   OVERLAY_ENTER_ANIMATIONS,
   OVERLAY_EXIT_ANIMATIONS,
   OVERLAY_LOOP_ANIMATIONS,
@@ -16,7 +18,9 @@ import {
   type KeyframeEasing,
   type OverlayAnimation,
   type TextKeyframe,
+  type TransformPropKey,
 } from "@/lib/types";
+import { useKeyframeClipboard } from "@/lib/keyframe-store";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -32,6 +36,7 @@ import BlurKeyframeControl from "./BlurKeyframeControl";
 import EasingGraphEditor from "./EasingGraphEditor";
 import { EasingControlButton } from "./EasingPicker";
 import PremiereKeyframeLane, { resolveActiveSegment } from "./PremiereKeyframeLane";
+import PropertyKeyframeRows, { type PropRowConfig } from "./PropertyKeyframeRows";
 import { PosterizeFpsControl } from "./EffectsLibraryPanel";
 
 type Props = {
@@ -334,10 +339,23 @@ function OverlayControls({
   );
   const [selectedKfIds, setSelectedKfIds] = useState<string[]>([]);
   const [activeSegEndId, setActiveSegEndId] = useState<string | null>(null);
-  const activeSeg = useMemo(
-    () => resolveActiveSegment(keyframes, activeSegEndId, clampedTime, 0.08),
-    [keyframes, activeSegEndId, clampedTime],
+  const [laneMode, setLaneMode] = useState<"combined" | "props">("combined");
+  const [activeProp, setActiveProp] = useState<TransformPropKey>("x");
+  const { clipboard, hasClipboard, copyKeyframes } = useKeyframeClipboard();
+
+  const activePropKfs = useMemo(
+    () => (laneMode === "props" ? keyframes.filter((k) => keyframeHasProp(k, activeProp)) : keyframes),
+    [laneMode, keyframes, activeProp],
   );
+  const activeSeg = useMemo(
+    () => resolveActiveSegment(activePropKfs, activeSegEndId, clampedTime, 0.08),
+    [activePropKfs, activeSegEndId, clampedTime],
+  );
+  const activeGraphEasing = activeSeg.target
+    ? laneMode === "props"
+      ? getKeyframePropEasing(activeSeg.target, activeProp)
+      : { easing: activeSeg.target.easing ?? "ease-in-out", bezier: activeSeg.target.bezier }
+    : { easing: "ease-in-out" as KeyframeEasing, bezier: undefined };
 
   function batchUpdateTimes(updates: Array<{ id: string; time: number }>) {
     const map = new Map(updates.map((u) => [u.id, u.time]));
@@ -352,7 +370,13 @@ function OverlayControls({
     const idSet = new Set(ids);
     onChange(overlay.id, {
       keyframes: sortKeyframes(
-        keyframes.map((k) => (idSet.has(k.id) ? { ...k, easing, bezier } : k)),
+        keyframes.map((k) => {
+          if (!idSet.has(k.id)) return k;
+          if (laneMode === "props") {
+            return { ...k, propEasing: { ...(k.propEasing ?? {}), [activeProp]: { easing, bezier } } };
+          }
+          return { ...k, easing, bezier };
+        }),
       ),
     });
   }
@@ -361,6 +385,74 @@ function OverlayControls({
     const idSet = new Set(ids);
     const next = keyframes.filter((k) => !idSet.has(k.id));
     onChange(overlay.id, { keyframes: next.length ? next : undefined });
+  }
+
+  function handleCopy(ids: string[]) {
+    const idSet = new Set(ids);
+    copyKeyframes(keyframes.filter((k) => idSet.has(k.id)));
+  }
+
+  function handlePaste() {
+    if (!clipboard.length) return;
+    const endCap = Math.max(overlay.start + 0.1, overlay.end);
+    const pasted: TextKeyframe[] = clipboard.map((item) => ({
+      id: uid("kf"),
+      time: Math.round(clamp(clampedTime + item.offset, overlay.start, endCap) * 100) / 100,
+      x: item.x ?? sampled.x,
+      y: item.y ?? sampled.y,
+      scale: item.scale ?? sampled.scale,
+      opacity: item.opacity ?? sampled.opacity,
+      rotation: item.rotation ?? sampled.rotation,
+      easing: item.easing ?? "ease-in-out",
+      bezier: item.bezier ? ([...item.bezier] as BezierCurve) : undefined,
+      props: item.props ? [...item.props] : undefined,
+      propEasing: item.propEasing ? { ...item.propEasing } : undefined,
+    }));
+    onChange(overlay.id, { keyframes: sortKeyframes([...keyframes, ...pasted]) });
+    setSelectedKfIds(pasted.map((p) => p.id));
+    setActiveSegEndId(pasted[pasted.length - 1].id);
+  }
+
+  function togglePropKf(prop: TransformPropKey) {
+    if (activeKf) {
+      const hasAll = !activeKf.props || activeKf.props.length === 0;
+      const curr: TransformPropKey[] = hasAll
+        ? ["x", "y", "scale", "rotation", "opacity"]
+        : [...activeKf.props!];
+      if (curr.includes(prop)) {
+        const nextProps = curr.filter((p) => p !== prop);
+        const next =
+          nextProps.length === 0
+            ? keyframes.filter((k) => k.id !== activeKf.id)
+            : keyframes.map((k) => (k.id === activeKf.id ? { ...k, props: nextProps } : k));
+        onChange(overlay.id, { keyframes: next.length ? sortKeyframes(next) : undefined });
+      } else {
+        const nextProps = [...curr, prop];
+        onChange(overlay.id, {
+          keyframes: sortKeyframes(
+            keyframes.map((k) =>
+              k.id === activeKf.id
+                ? { ...k, props: nextProps.length >= 5 ? undefined : nextProps }
+                : k,
+            ),
+          ),
+        });
+      }
+      return;
+    }
+    const created: TextKeyframe = {
+      id: uid("kf"),
+      time: clampedTime,
+      x: sampled.x,
+      y: sampled.y,
+      scale: sampled.scale,
+      opacity: sampled.opacity,
+      rotation: sampled.rotation,
+      easing: "ease-in-out",
+      props: [prop],
+    };
+    onChange(overlay.id, { keyframes: sortKeyframes([...keyframes, created]) });
+    setActiveSegEndId(created.id);
   }
 
   function upsertKf(
@@ -627,17 +719,39 @@ function OverlayControls({
       </FieldGroup>
 
       <FieldGroup label="Keyframes">
+        <div className="mb-1.5 flex items-center justify-end">
+          <div className="inline-flex items-center rounded-md border border-line bg-paper p-0.5">
+            <button
+              type="button"
+              onClick={() => setLaneMode("combined")}
+              className={`focus-ring rounded px-2 py-0.5 text-[9.5px] font-semibold transition cursor-pointer ${
+                laneMode === "combined" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"
+              }`}
+            >
+              Gabungan
+            </button>
+            <button
+              type="button"
+              onClick={() => setLaneMode("props")}
+              className={`focus-ring rounded px-2 py-0.5 text-[9.5px] font-semibold transition cursor-pointer ${
+                laneMode === "props" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"
+              }`}
+            >
+              Per Properti
+            </button>
+          </div>
+        </div>
         <div className="border-t border-line pt-2">
           <PremiereKeyframeLane
             label="Overlay Keyframes"
             rangeStart={overlay.start}
             rangeEnd={Math.max(overlay.start + 0.1, overlay.end)}
             currentTime={clampedTime}
-            keyframes={keyframes.map((kf) => ({
+            keyframes={activePropKfs.map((kf) => ({
               id: kf.id,
               time: kf.time,
-              easing: kf.easing,
-              bezier: kf.bezier,
+              easing: laneMode === "props" ? getKeyframePropEasing(kf, activeProp).easing : kf.easing,
+              bezier: laneMode === "props" ? getKeyframePropEasing(kf, activeProp).bezier : kf.bezier,
               label: `${Math.round(kf.scale * 100)}%`,
             }))}
             selectedIds={selectedKfIds}
@@ -647,24 +761,68 @@ function OverlayControls({
             onUpdateTimes={batchUpdateTimes}
             onUpdateEasing={batchUpdateEasing}
             onDeleteIds={batchDelete}
+            onCopyIds={handleCopy}
+            onPaste={handlePaste}
+            canPaste={hasClipboard}
             onSeek={onSeek}
-            onToggleKeyframe={toggleKf}
-            isAtKeyframe={Boolean(activeKf)}
+            onToggleKeyframe={laneMode === "props" ? () => togglePropKf(activeProp) : toggleKf}
+            isAtKeyframe={
+              laneMode === "props"
+                ? activePropKfs.some((k) => Math.abs(k.time - clampedTime) <= KF_MATCH_TOL)
+                : Boolean(activeKf)
+            }
+            compact={laneMode === "props"}
           />
         </div>
+        {laneMode === "props" && keyframes.length > 0 && (
+          <div className="mt-2">
+            <PropertyKeyframeRows
+              rows={[
+                { key: "x", label: "Pos X", color: "#22d3ee", value: Math.round(sampled.x * 100), min: 0, max: 100, step: 1, format: (v) => `${v}%` },
+                { key: "y", label: "Pos Y", color: "#a78bfa", value: Math.round(sampled.y * 100), min: 0, max: 100, step: 1, format: (v) => `${v}%` },
+                { key: "scale", label: "Scale", color: "#34d399", value: Math.round(sampled.scale * 100), min: 20, max: 350, step: 5, format: (v) => `${v}%` },
+                { key: "rotation", label: "Rotate", color: "#fbbf24", value: Math.round(sampled.rotation), min: -180, max: 180, step: 1, format: (v) => `${v}°` },
+                { key: "opacity", label: "Opacity", color: "#f472b6", value: Math.round(sampled.opacity * 100), min: 0, max: 100, step: 2, format: (v) => `${v}%` },
+              ] as PropRowConfig[]}
+              keyframes={keyframes}
+              rangeStart={overlay.start}
+              rangeEnd={Math.max(overlay.start + 0.1, overlay.end)}
+              currentTime={clampedTime}
+              activeProp={activeProp}
+              activeSegmentEndId={activeSegEndId}
+              onSelectProp={setActiveProp}
+              onSelectSegmentEndId={setActiveSegEndId}
+              onTogglePropKeyframe={togglePropKf}
+              onChangePropValue={(prop, value) => {
+                if (prop === "x") upsertKf({ x: value / 100 });
+                else if (prop === "y") upsertKf({ y: value / 100 });
+                else if (prop === "scale") upsertKf({ scale: value / 100 });
+                else if (prop === "opacity") upsertKf({ opacity: value / 100 });
+                else upsertKf({ rotation: value });
+              }}
+              onUpdateKeyframeTime={(id, nextTime) => batchUpdateTimes([{ id, time: nextTime }])}
+              onSeek={onSeek}
+            />
+          </div>
+        )}
         {activeSeg.target && (
           <div className="mt-2.5 border-t border-line pt-2.5">
             <EasingGraphEditor
-              easing={activeSeg.target.easing ?? "ease-in-out"}
-              bezier={activeSeg.target.bezier}
+              easing={activeGraphEasing.easing}
+              bezier={activeGraphEasing.bezier}
               segmentLabel={activeSeg.label}
+              compact
               onChange={(easing, bezier) =>
                 batchUpdateEasing([activeSeg.target!.id], easing, bezier)
               }
               onApplyAll={(easing, bezier) =>
                 onChange(overlay.id, {
                   keyframes: sortKeyframes(
-                    keyframes.map((k) => ({ ...k, easing, bezier })),
+                    keyframes.map((k) =>
+                      laneMode === "props"
+                        ? { ...k, propEasing: { ...(k.propEasing ?? {}), [activeProp]: { easing, bezier } } }
+                        : { ...k, easing, bezier },
+                    ),
                   ),
                 })
               }

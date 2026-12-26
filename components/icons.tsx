@@ -191,14 +191,6 @@ export const MailIcon = (p: IconProps) => (
   </Svg>
 );
 
-export const ShopeeIcon = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M5 8h14l-1.2 12H6.2L5 8Z" />
-    <path d="M9 8V6a3 3 0 0 1 6 0v2" />
-    <path d="M9.5 12.5a2.5 2.5 0 0 0 5 0" />
-  </Svg>
-);
-
 export const UndoIcon = (p: IconProps) => (
   <Svg {...p}>
     <path d="M9 14 4 9l5-5" />

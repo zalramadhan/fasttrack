@@ -6,10 +6,15 @@ import { ensureFont, FONT_WEIGHTS, GOOGLE_FONTS } from "@/lib/fonts";
 import { TEXT_PRESETS } from "@/lib/presets";
 import { isLoopEffect } from "@/lib/text-animations";
 import {
+  getKeyframePropEasing,
+  keyframeHasProp,
   sampleTextKeyframes,
   sortKeyframes,
   type BezierCurve,
+  type Clip,
+  type FreeVideoClip,
   type KeyframeEasing,
+  type MediaAsset,
   type PresetSoundRef,
   type SavedPreset,
   type SfxClip,
@@ -17,13 +22,17 @@ import {
   type TextKeyframe,
   type TextLayer,
   type TextTransform,
+  type TransformPropKey,
 } from "@/lib/types";
-import { BookmarkPlus, Cloud, HardDrive, Pencil, Volume2 } from "lucide-react";
+import { useKeyframeClipboard } from "@/lib/keyframe-store";
+import { BookmarkPlus, Captions, Cloud, HardDrive, Pencil, Volume2 } from "lucide-react";
 import AnimationPreviewGrid, { type AnimationMode } from "./AnimationPreviewGrid";
+import AutoCaptionDrawer from "./AutoCaptionDrawer";
 import BlurKeyframeControl from "./BlurKeyframeControl";
 import EasingGraphEditor from "./EasingGraphEditor";
 import { EasingControlButton } from "./EasingPicker";
 import PremiereKeyframeLane, { resolveActiveSegment } from "./PremiereKeyframeLane";
+import PropertyKeyframeRows, { type PropRowConfig } from "./PropertyKeyframeRows";
 import { PosterizeFpsControl } from "./EffectsLibraryPanel";
 import {
   AlignCenterIcon,
@@ -164,8 +173,17 @@ type Props = {
   ) => void;
   onSeek?: (time: number) => void;
   onReorderLayer?: (id: string, direction: "up" | "down") => void;
-  onBatchAdd?: (items: { text: string; start: number; end: number }[]) => void;
+  onBatchAdd?: (
+    items: { text: string; start: number; end: number }[],
+    stylePatch?: Partial<TextLayer>,
+    options?: { replaceExisting?: boolean },
+  ) => void;
+  clips?: Clip[];
+  extraVideoClips?: FreeVideoClip[];
+  music?: MediaAsset | null;
   sfxClips?: SfxClip[];
+  sfxMuted?: boolean;
+  openAutoCaptionSignal?: number;
   savedPresets?: SavedPreset[];
   presetsLoading?: boolean;
   isCloudSignedIn?: boolean;
@@ -271,7 +289,12 @@ export default function TextPanel({
   onSeek,
   onReorderLayer,
   onBatchAdd,
+  clips = [],
+  extraVideoClips = [],
+  music = null,
   sfxClips = [],
+  sfxMuted = false,
+  openAutoCaptionSignal = 0,
   savedPresets = [],
   presetsLoading = false,
   isCloudSignedIn = false,
@@ -299,8 +322,16 @@ export default function TextPanel({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [srtOpen, setSrtOpen] = useState(false);
+  const [autoCaptionOpen, setAutoCaptionOpen] = useState(false);
   const [srtInput, setSrtInput] = useState("");
   const [srtDuration, setSrtDuration] = useState(2.5);
+
+  useEffect(() => {
+    if (openAutoCaptionSignal > 0) {
+      setAutoCaptionOpen(true);
+      setSrtOpen(false);
+    }
+  }, [openAutoCaptionSignal]);
 
   useEffect(() => {
     const loaded = readCustomPresets();
@@ -464,29 +495,67 @@ export default function TextPanel({
       action={
         <div className="flex items-center gap-1">
           {onBatchAdd && (
-            <button
-              type="button"
-              onClick={() => setSrtOpen((prev) => !prev)}
-              title="Batch add subtitles or paste SRT"
-              className={`focus-ring inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition cursor-pointer ${
-                srtOpen
-                  ? "border-accent bg-accent text-accent-ink"
-                  : "border-line bg-paper text-ink hover:border-accent/50"
-              }`}
-            >
-              <SubtitleIcon className="h-3 w-3" /> SRT
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoCaptionOpen((prev) => !prev);
+                  setSrtOpen(false);
+                }}
+                title={isId ? "Generate caption otomatis dengan Whisper AI" : "Auto-generate captions with Whisper AI"}
+                className={`focus-ring inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  autoCaptionOpen
+                    ? "border-accent bg-accent text-accent-ink"
+                    : "border-line bg-paper text-ink hover:border-accent/50"
+                }`}
+              >
+                <Captions className="h-3 w-3" /> {isId ? "Auto" : "Captions"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSrtOpen((prev) => !prev);
+                  setAutoCaptionOpen(false);
+                }}
+                title="Batch add subtitles or paste SRT"
+                className={`focus-ring inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  srtOpen
+                    ? "border-accent bg-accent text-accent-ink"
+                    : "border-line bg-paper text-ink hover:border-accent/50"
+                }`}
+              >
+                <SubtitleIcon className="h-3 w-3" /> SRT
+              </button>
+            </>
           )}
           <button
             type="button"
             onClick={onAdd}
-            className="focus-ring inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2 py-1 text-[10.5px] font-semibold text-accent transition hover:bg-accent/20 cursor-pointer"
+            className="focus-ring inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2 py-1 text-[10.5px] font-semibold text-accent transition hover:bg-accent/20 cursor-pointer whitespace-nowrap shrink-0"
           >
             <PlusIcon className="h-3 w-3" /> {t("text.addLayer")}
           </button>
         </div>
       }
     >
+      {/* Inline On-Device Whisper Auto Caption drawer */}
+      {autoCaptionOpen && onBatchAdd && (
+        <AutoCaptionDrawer
+          clips={clips}
+          extraVideoClips={extraVideoClips}
+          sfxClips={sfxClips}
+          sfxMuted={sfxMuted}
+          music={music}
+          duration={duration}
+          hasExistingCaptions={layers.some((l) => Boolean(l.captionBatchId))}
+          onSeek={onSeek}
+          onClose={() => setAutoCaptionOpen(false)}
+          onApplyCaptions={(items, stylePatch, options) => {
+            onBatchAdd(items, stylePatch, options);
+          }}
+        />
+      )}
+
       {/* Inline SRT / batch captions drawer */}
       {srtOpen && onBatchAdd && (
         <div className="mb-3 space-y-2 rounded-xl border border-accent/35 bg-paper/75 p-2.5">
@@ -1583,18 +1652,31 @@ function KeyframeSection({
   const { t } = useI18n();
   const [selectedKfIds, setSelectedKfIds] = useState<string[]>([]);
   const [activeSegEndId, setActiveSegEndId] = useState<string | null>(null);
+  const [laneMode, setLaneMode] = useState<"combined" | "props">("combined");
+  const [activeProp, setActiveProp] = useState<TransformPropKey>("x");
+  const { clipboard, hasClipboard, copyKeyframes } = useKeyframeClipboard();
+
   const clampedTime = Math.round(clamp(time, layer.start, Math.max(layer.start, layer.end)) * 100) / 100;
   const keyframes = sortKeyframes(layer.keyframes);
   const sampled = sampleTextKeyframes(layer, clampedTime);
   const activeKf = keyframes.find((k) => Math.abs(k.time - clampedTime) <= KF_MATCH_TOL) ?? null;
-  const activeSeg = useMemo(
-    () => resolveActiveSegment(keyframes, activeSegEndId, clampedTime, KF_MATCH_TOL),
-    [keyframes, activeSegEndId, clampedTime],
+  const activePropKfs = useMemo(
+    () => (laneMode === "props" ? keyframes.filter((k) => keyframeHasProp(k, activeProp)) : keyframes),
+    [laneMode, keyframes, activeProp],
   );
+  const activeSeg = useMemo(
+    () => resolveActiveSegment(activePropKfs, activeSegEndId, clampedTime, KF_MATCH_TOL),
+    [activePropKfs, activeSegEndId, clampedTime],
+  );
+  const activeGraphEasing = activeSeg.target
+    ? laneMode === "props"
+      ? getKeyframePropEasing(activeSeg.target, activeProp)
+      : { easing: activeSeg.target.easing ?? "ease-in-out", bezier: activeSeg.target.bezier }
+    : { easing: "ease-in-out" as KeyframeEasing, bezier: undefined };
 
   function upsertKeyframe(
     patch: Partial<
-      Pick<TextKeyframe, "x" | "y" | "scale" | "opacity" | "rotation" | "easing" | "bezier">
+      Pick<TextKeyframe, "x" | "y" | "scale" | "opacity" | "rotation" | "easing" | "bezier" | "props" | "propEasing">
     >,
   ) {
     const base = activeKf ?? {
@@ -1633,6 +1715,48 @@ function KeyframeSection({
     onChange(layer.id, { keyframes: sortKeyframes([...keyframes, created]) });
   }
 
+  function togglePropKeyframe(prop: TransformPropKey) {
+    if (activeKf) {
+      const hasAll = !activeKf.props || activeKf.props.length === 0;
+      const curr: TransformPropKey[] = hasAll
+        ? ["x", "y", "scale", "rotation", "opacity"]
+        : [...activeKf.props!];
+      if (curr.includes(prop)) {
+        const nextProps = curr.filter((p) => p !== prop);
+        const next =
+          nextProps.length === 0
+            ? keyframes.filter((k) => k.id !== activeKf.id)
+            : keyframes.map((k) => (k.id === activeKf.id ? { ...k, props: nextProps } : k));
+        onChange(layer.id, { keyframes: next.length ? sortKeyframes(next) : undefined });
+      } else {
+        const nextProps = [...curr, prop];
+        onChange(layer.id, {
+          keyframes: sortKeyframes(
+            keyframes.map((k) =>
+              k.id === activeKf.id
+                ? { ...k, props: nextProps.length >= 5 ? undefined : nextProps }
+                : k,
+            ),
+          ),
+        });
+      }
+      return;
+    }
+    const created: TextKeyframe = {
+      id: uid("kf"),
+      time: clampedTime,
+      x: sampled.x,
+      y: sampled.y,
+      scale: sampled.scale,
+      opacity: sampled.opacity,
+      rotation: sampled.rotation,
+      easing: "ease-in-out",
+      props: [prop],
+    };
+    onChange(layer.id, { keyframes: sortKeyframes([...keyframes, created]) });
+    setActiveSegEndId(created.id);
+  }
+
   function batchUpdateTimes(updates: Array<{ id: string; time: number }>) {
     const map = new Map(updates.map((u) => [u.id, u.time]));
     onChange(layer.id, {
@@ -1646,7 +1770,13 @@ function KeyframeSection({
     const idSet = new Set(ids);
     onChange(layer.id, {
       keyframes: sortKeyframes(
-        keyframes.map((k) => (idSet.has(k.id) ? { ...k, easing, bezier } : k)),
+        keyframes.map((k) => {
+          if (!idSet.has(k.id)) return k;
+          if (laneMode === "props") {
+            return { ...k, propEasing: { ...(k.propEasing ?? {}), [activeProp]: { easing, bezier } } };
+          }
+          return { ...k, easing, bezier };
+        }),
       ),
     });
   }
@@ -1657,18 +1787,75 @@ function KeyframeSection({
     onChange(layer.id, { keyframes: next.length ? next : undefined });
   }
 
+  function handleCopy(ids: string[]) {
+    const idSet = new Set(ids);
+    copyKeyframes(keyframes.filter((k) => idSet.has(k.id)));
+  }
+
+  function handlePaste() {
+    if (!clipboard.length) return;
+    const maxEnd = Math.max(layer.start + 0.1, layer.end);
+    const pasted: TextKeyframe[] = clipboard.map((item) => ({
+      id: uid("kf"),
+      time: Math.round(clamp(clampedTime + item.offset, layer.start, maxEnd) * 100) / 100,
+      x: item.x ?? sampled.x,
+      y: item.y ?? sampled.y,
+      scale: item.scale ?? sampled.scale,
+      opacity: item.opacity ?? sampled.opacity,
+      rotation: item.rotation ?? sampled.rotation,
+      easing: item.easing ?? "ease-in-out",
+      bezier: item.bezier ? ([...item.bezier] as BezierCurve) : undefined,
+      props: item.props ? [...item.props] : undefined,
+      propEasing: item.propEasing ? { ...item.propEasing } : undefined,
+    }));
+    onChange(layer.id, { keyframes: sortKeyframes([...keyframes, ...pasted]) });
+    setSelectedKfIds(pasted.map((p) => p.id));
+    setActiveSegEndId(pasted[pasted.length - 1].id);
+  }
+
+  const propRows: PropRowConfig[] = [
+    { key: "x", label: "Pos X", color: "#22d3ee", value: Math.round(sampled.x * 100), min: 0, max: 100, step: 1, format: (v) => `${v}%` },
+    { key: "y", label: "Pos Y", color: "#a78bfa", value: Math.round(sampled.y * 100), min: 0, max: 100, step: 1, format: (v) => `${v}%` },
+    { key: "scale", label: "Scale", color: "#34d399", value: Math.round(sampled.scale * 100), min: 20, max: 300, step: 5, format: (v) => `${v}%` },
+    { key: "rotation", label: "Rotate", color: "#fbbf24", value: Math.round(sampled.rotation), min: -180, max: 180, step: 1, format: (v) => `${v}°` },
+    { key: "opacity", label: "Opacity", color: "#f472b6", value: Math.round(sampled.opacity * 100), min: 0, max: 100, step: 2, format: (v) => `${v}%` },
+  ];
+
   return (
     <div className="space-y-2.5 pt-1">
+      <div className="flex items-center justify-end">
+        <div className="inline-flex items-center rounded-md border border-line bg-paper p-0.5">
+          <button
+            type="button"
+            onClick={() => setLaneMode("combined")}
+            className={`focus-ring rounded px-2 py-0.5 text-[9.5px] font-semibold transition cursor-pointer ${
+              laneMode === "combined" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"
+            }`}
+          >
+            Gabungan
+          </button>
+          <button
+            type="button"
+            onClick={() => setLaneMode("props")}
+            className={`focus-ring rounded px-2 py-0.5 text-[9.5px] font-semibold transition cursor-pointer ${
+              laneMode === "props" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"
+            }`}
+          >
+            Per Properti
+          </button>
+        </div>
+      </div>
+
       <PremiereKeyframeLane
         label={t("text.keyframes")}
         rangeStart={layer.start}
         rangeEnd={Math.max(layer.start + 0.1, layer.end)}
         currentTime={clampedTime}
-        keyframes={keyframes.map((kf) => ({
+        keyframes={activePropKfs.map((kf) => ({
           id: kf.id,
           time: kf.time,
-          easing: kf.easing,
-          bezier: kf.bezier,
+          easing: laneMode === "props" ? getKeyframePropEasing(kf, activeProp).easing : kf.easing,
+          bezier: laneMode === "props" ? getKeyframePropEasing(kf, activeProp).bezier : kf.bezier,
           label: `${Math.round(kf.scale * 100)}%`,
         }))}
         selectedIds={selectedKfIds}
@@ -1678,72 +1865,65 @@ function KeyframeSection({
         onUpdateTimes={batchUpdateTimes}
         onUpdateEasing={batchUpdateEasing}
         onDeleteIds={batchDelete}
+        onCopyIds={handleCopy}
+        onPaste={handlePaste}
+        canPaste={hasClipboard}
         onSeek={onSeek}
-        onToggleKeyframe={toggleKeyframeAtPlayhead}
-        isAtKeyframe={Boolean(activeKf)}
+        onToggleKeyframe={laneMode === "props" ? () => togglePropKeyframe(activeProp) : toggleKeyframeAtPlayhead}
+        isAtKeyframe={
+          laneMode === "props"
+            ? activePropKfs.some((k) => Math.abs(k.time - clampedTime) <= KF_MATCH_TOL)
+            : Boolean(activeKf)
+        }
+        compact={laneMode === "props"}
       />
 
       {keyframes.length > 0 && (
         <div className="space-y-2.5">
-          <div className="grid grid-cols-2 gap-2">
-            <SliderField
-              label={t("text.kfPosX")}
-              value={Math.round(sampled.x * 100)}
-              min={0}
-              max={100}
-              step={1}
-              onChange={(v) => upsertKeyframe({ x: v / 100 })}
-              suffix="%"
+          {laneMode === "props" ? (
+            <PropertyKeyframeRows
+              rows={propRows}
+              keyframes={keyframes}
+              rangeStart={layer.start}
+              rangeEnd={Math.max(layer.start + 0.1, layer.end)}
+              currentTime={clampedTime}
+              activeProp={activeProp}
+              activeSegmentEndId={activeSegEndId}
+              onSelectProp={setActiveProp}
+              onSelectSegmentEndId={setActiveSegEndId}
+              onTogglePropKeyframe={togglePropKeyframe}
+              onChangePropValue={(prop, value) => {
+                if (prop === "x") upsertKeyframe({ x: value / 100 });
+                else if (prop === "y") upsertKeyframe({ y: value / 100 });
+                else if (prop === "scale") upsertKeyframe({ scale: value / 100 });
+                else if (prop === "opacity") upsertKeyframe({ opacity: value / 100 });
+                else upsertKeyframe({ rotation: value });
+              }}
+              onUpdateKeyframeTime={(id, nextTime) => batchUpdateTimes([{ id, time: nextTime }])}
+              onSeek={onSeek}
             />
-            <SliderField
-              label={t("text.kfPosY")}
-              value={Math.round(sampled.y * 100)}
-              min={0}
-              max={100}
-              step={1}
-              onChange={(v) => upsertKeyframe({ y: v / 100 })}
-              suffix="%"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <SliderField
-              label={t("text.kfScale")}
-              value={Math.round(sampled.scale * 100)}
-              min={20}
-              max={300}
-              step={5}
-              onChange={(v) => upsertKeyframe({ scale: v / 100 })}
-              suffix="%"
-            />
-            <SliderField
-              label={t("text.kfOpacity")}
-              value={Math.round(sampled.opacity * 100)}
-              min={0}
-              max={100}
-              step={2}
-              onChange={(v) => upsertKeyframe({ opacity: v / 100 })}
-              suffix="%"
-            />
-          </div>
-
-          <SliderField
-            label={t("text.rotation")}
-            value={Math.round(sampled.rotation)}
-            min={-180}
-            max={180}
-            step={1}
-            onChange={(v) => upsertKeyframe({ rotation: v })}
-            suffix="°"
-          />
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                <SliderField label={t("text.kfPosX")} value={Math.round(sampled.x * 100)} min={0} max={100} step={1} onChange={(v) => upsertKeyframe({ x: v / 100 })} suffix="%" />
+                <SliderField label={t("text.kfPosY")} value={Math.round(sampled.y * 100)} min={0} max={100} step={1} onChange={(v) => upsertKeyframe({ y: v / 100 })} suffix="%" />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <SliderField label={t("text.kfScale")} value={Math.round(sampled.scale * 100)} min={20} max={300} step={5} onChange={(v) => upsertKeyframe({ scale: v / 100 })} suffix="%" />
+                <SliderField label={t("text.kfOpacity")} value={Math.round(sampled.opacity * 100)} min={0} max={100} step={2} onChange={(v) => upsertKeyframe({ opacity: v / 100 })} suffix="%" />
+              </div>
+              <SliderField label={t("text.rotation")} value={Math.round(sampled.rotation)} min={-180} max={180} step={1} onChange={(v) => upsertKeyframe({ rotation: v })} suffix="°" />
+            </>
+          )}
 
           {activeSeg.target && (
             <div className="border-t border-line pt-2">
               <EasingGraphEditor
                 label={t("text.kfEasing")}
-                easing={activeSeg.target.easing ?? "ease-in-out"}
-                bezier={activeSeg.target.bezier}
+                easing={activeGraphEasing.easing}
+                bezier={activeGraphEasing.bezier}
                 segmentLabel={activeSeg.label}
+                compact
                 onChange={(easing, bezier) =>
                   batchUpdateEasing([activeSeg.target!.id], easing, bezier)
                 }
@@ -1752,7 +1932,11 @@ function KeyframeSection({
                     layer.id,
                     {
                       keyframes: sortKeyframes(
-                        keyframes.map((k) => ({ ...k, easing, bezier })),
+                        keyframes.map((k) =>
+                          laneMode === "props"
+                            ? { ...k, propEasing: { ...(k.propEasing ?? {}), [activeProp]: { easing, bezier } } }
+                            : { ...k, easing, bezier },
+                        ),
                       ),
                     },
                   )

@@ -19,7 +19,7 @@ import {
 } from "@/lib/types";
 import { clamp, formatTime } from "@/lib/format";
 import { EasingCurveGlyph } from "./EasingPicker";
-import { ChevronLeft, ChevronRight, Diamond, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, ClipboardPaste, Copy, Diamond, Trash2 } from "lucide-react";
 
 export type LaneKeyframe = {
   id: string;
@@ -125,6 +125,9 @@ type Props = {
   onUpdateTimes: (updates: Array<{ id: string; time: number }>) => void;
   onUpdateEasing: (ids: string[], easing: KeyframeEasing, bezier?: BezierCurve) => void;
   onDeleteIds: (ids: string[]) => void;
+  onCopyIds?: (ids: string[]) => void;
+  onPaste?: () => void;
+  canPaste?: boolean;
   onSeek?: (time: number) => void;
   onToggleKeyframe?: () => void;
   isAtKeyframe?: boolean;
@@ -149,6 +152,9 @@ export default function PremiereKeyframeLane({
   onUpdateTimes,
   onUpdateEasing,
   onDeleteIds,
+  onCopyIds,
+  onPaste,
+  canPaste = false,
   onSeek,
   onToggleKeyframe,
   isAtKeyframe,
@@ -430,6 +436,16 @@ export default function PremiereKeyframeLane({
   }
 
   function handleLaneKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c" && onCopyIds && validSelectedIds.length > 0) {
+      e.preventDefault();
+      onCopyIds(validSelectedIds);
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "v" && onPaste && canPaste) {
+      e.preventDefault();
+      onPaste();
+      return;
+    }
     if (!validSelectedIds.length) return;
     if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
@@ -518,6 +534,42 @@ export default function PremiereKeyframeLane({
             >
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
+            {onCopyIds && (
+              <button
+                type="button"
+                disabled={validSelectedIds.length === 0 && sorted.length === 0}
+                onClick={() => {
+                  const targets =
+                    validSelectedIds.length > 0
+                      ? validSelectedIds
+                      : activeSeg.target
+                        ? [activeSeg.target.id]
+                        : sorted.map((k) => k.id);
+                  if (targets.length) onCopyIds(targets);
+                }}
+                title={
+                  validSelectedIds.length > 0
+                    ? `Salin ${validSelectedIds.length} keyframe (Ctrl+C)`
+                    : "Salin semua keyframe (Ctrl+C)"
+                }
+                aria-label="Salin keyframe"
+                className="focus-ring grid h-6 w-6 place-items-center rounded-md border border-line bg-surface text-muted transition hover:border-accent hover:text-accent disabled:opacity-30 cursor-pointer"
+              >
+                <Copy className="h-3 w-3" />
+              </button>
+            )}
+            {onPaste && (
+              <button
+                type="button"
+                disabled={!canPaste}
+                onClick={onPaste}
+                title="Tempel keyframe di playhead (Ctrl+V)"
+                aria-label="Tempel keyframe"
+                className="focus-ring grid h-6 w-6 place-items-center rounded-md border border-line bg-surface text-muted transition hover:border-accent hover:text-accent disabled:opacity-30 cursor-pointer"
+              >
+                <ClipboardPaste className="h-3 w-3" />
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -781,6 +833,32 @@ export default function PremiereKeyframeLane({
               </button>
             ))}
             <div className="my-1 border-t border-line" />
+            {onCopyIds && (
+              <button
+                type="button"
+                onClick={() => {
+                  onCopyIds(contextMenu.targetIds);
+                  setContextMenu(null);
+                }}
+                className="focus-ring flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] font-medium text-ink transition hover:bg-accent/15 hover:text-accent cursor-pointer"
+              >
+                <Copy className="h-3 w-3" />
+                <span>Salin Keyframe</span>
+              </button>
+            )}
+            {onPaste && canPaste && (
+              <button
+                type="button"
+                onClick={() => {
+                  onPaste();
+                  setContextMenu(null);
+                }}
+                className="focus-ring flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] font-medium text-ink transition hover:bg-accent/15 hover:text-accent cursor-pointer"
+              >
+                <ClipboardPaste className="h-3 w-3" />
+                <span>Tempel di Playhead</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
